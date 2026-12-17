@@ -104,7 +104,8 @@ func TestToolsListAdvertisesThreeVerbs(t *testing.T) {
 			t.Errorf("tool %v has no description; the agent cannot know when to use it", m["name"])
 		}
 	}
-	for _, want := range []string{"recall_list", "recall_search", "recall_read"} {
+	for _, want := range []string{"recall_list", "recall_search", "recall_read", "reminder_add", "reminder_list", "reminder_update",
+		"memory_remember", "memory_search", "memory_forget"} {
 		if !names[want] {
 			t.Errorf("tools/list is missing %q (got %v)", want, names)
 		}
@@ -405,5 +406,99 @@ func TestSchemasExplainNotesAndDeletedChats(t *testing.T) {
 	}
 	if !strings.Contains(read, "no 'messages' field") {
 		t.Error("recall_read does not say the messages field is absent for a deleted chat")
+	}
+}
+
+// The reminder tools reach their routes only: a list is a GET, adding and
+// changing are POSTs to the two reminder routes, and an id can't name another
+// route. Adding sends the folder the server runs in, which names the chat.
+func TestReminderToolsReachOnlyTheirRoutes(t *testing.T) {
+	type call struct {
+		method, path, query string
+		body                map[string]any
+	}
+	var seen []call
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		seen = append(seen, call{r.Method, r.URL.Path, r.URL.RawQuery, body})
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	in := strings.NewReader(strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reminder_list","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"reminder_add","arguments":{"text":"Send the report","due":"2026-11-27"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reminder_update","arguments":{"id":"9f1c-22","action":"done"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"reminder_update","arguments":{"id":"../../sessions/x","action":"done"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"reminder_update","arguments":{"id":"9f1c","action":"edit"}}}`,
+	}, "\n") + "\n")
+	var out bytes.Buffer
+	s := New(srv.URL, in, &out)
+	s.Dir = "/home/alex/Chats/chat-1"
+	if err := s.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(seen) != 3 {
+		t.Fatalf("made %d HTTP calls, want 3: %+v", len(seen), seen)
+	}
+	if c := seen[0]; c.method != http.MethodGet || c.path != "/api/reminders" || c.query != "brief=1" {
+		t.Errorf("reminder_list: %+v", c)
+	}
+	if c := seen[1]; c.method != http.MethodPost || c.path != "/api/reminders" || c.query != "brief=1" ||
+		c.body["text"] != "Send the report" || c.body["due"] != "2026-11-27" || c.body["dir"] != "/home/alex/Chats/chat-1" {
+		t.Errorf("reminder_add: %+v", c)
+	}
+	if c := seen[2]; c.method != http.MethodPost || c.path != "/api/reminders/9f1c-22/update" || c.query != "brief=1" || c.body["action"] != "done" {
+		t.Errorf("reminder_update: %+v", c)
+	}
+	if n := strings.Count(out.String(), `"error"`); n != 2 {
+		t.Errorf("want the bad id and action refused, got %d errors:\n%s", n, out.String())
+	}
+}
+
+// The memory tools reach their routes only, with the folder that names the
+// chat; a note's id can't name another route.
+func TestMemoryToolsReachOnlyTheirRoutes(t *testing.T) {
+	type call struct {
+		method, path, query string
+		body                map[string]any
+	}
+	var seen []call
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		seen = append(seen, call{r.Method, r.URL.Path, r.URL.RawQuery, body})
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	in := strings.NewReader(strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_search","arguments":{"query":"deck"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_remember","arguments":{"text":"Prefers short answers","kind":"preference","internal":true}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_forget","arguments":{"id":"M12"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_forget","arguments":{"id":"../reminders"}}}`,
+	}, "\n") + "\n")
+	var out bytes.Buffer
+	s := New(srv.URL, in, &out)
+	s.Dir = "/home/alex/Chats/chat-1"
+	if err := s.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 3 {
+		t.Fatalf("made %d HTTP calls, want 3: %+v", len(seen), seen)
+	}
+	if c := seen[0]; c.method != http.MethodGet || c.path != "/api/memory/search" || !strings.Contains(c.query, "q=deck") || !strings.Contains(c.query, "dir=") {
+		t.Errorf("memory_search: %+v", c)
+	}
+	if c := seen[1]; c.method != http.MethodPost || c.path != "/api/memory" || c.body["kind"] != "preference" || c.body["internal"] != true || c.body["dir"] != "/home/alex/Chats/chat-1" {
+		t.Errorf("memory_remember: %+v", c)
+	}
+	if c := seen[2]; c.method != http.MethodPost || c.path != "/api/memory/m12/forget" || c.body["dir"] != "/home/alex/Chats/chat-1" {
+		t.Errorf("memory_forget: %+v", c)
+	}
+	if !strings.Contains(out.String(), "memory_forget: id is required") {
+		t.Errorf("a bad id went through:\n%s", out.String())
 	}
 }

@@ -12,8 +12,9 @@ import (
 // ProviderMetaFile is the sidecar the materializer writes next to opencode.json
 // carrying Knowledge Worker Agent's own half of each assigned provider artifact.
 //
-// A provider artifact holds two blocks: a native "provider" block, written
-// verbatim into opencode.json, and a "kwa" block that is meaningful only to
+// A provider artifact holds two blocks: a native "provider" block (or
+// "providers", in opencode 2.x's own schema), written verbatim into
+// opencode.json, and a "kwa" block that is meaningful only to
 // Knowledge Worker Agent (who supplies the key, which models back the Default/Thinking
 // presets). The latter is not part of opencode's schema, so it is stripped out
 // here rather than merged — the same split already used for
@@ -23,11 +24,13 @@ const ProviderMetaFile = "provider-meta.json"
 // ProviderMeta is Knowledge Worker Agent's own metadata for one config-declared provider.
 type ProviderMeta struct {
 	// ID is the provider id, taken from the key of the artifact's "provider"
-	// block. It is the same id used in opencode.json and in the credential
-	// store, so the two cannot drift.
+	// (opencode 1.x schema) or "providers" (2.x schema) block. It is the same
+	// id used in opencode.json and in the credential store, so the two cannot
+	// drift.
 	ID string `json:"id"`
-	// Auth describes who supplies the key: type ("user-key" | "managed"), an
-	// optional secretRef for managed providers, and UI label/help text.
+	// Auth describes who supplies the key: type ("user-key" | "managed" |
+	// "oidc"), an optional secretRef for managed providers, the sign-in of an
+	// oidc provider, and UI label/help text.
 	Auth ProviderAuthMeta `json:"auth"`
 	// Presets nominates the models backing the Default and Thinking presets.
 	Presets map[string]string `json:"presets,omitempty"`
@@ -66,6 +69,14 @@ type ProviderAuthMeta struct {
 	// HelpURL is the vendor's page for getting a key, linked from the row. The
 	// registry keeps only an https:// URL.
 	HelpURL string `json:"helpUrl,omitempty"`
+	// The sign-in of an "oidc" provider, carried as written; the registry
+	// validates it. Bearer names the token sent to the provider: "access_token"
+	// (the default) or "id_token".
+	Issuer      string   `json:"issuer,omitempty"`
+	ClientID    string   `json:"clientId,omitempty"`
+	RedirectURI string   `json:"redirectUri,omitempty"`
+	Scopes      []string `json:"scopes,omitempty"`
+	Bearer      string   `json:"bearer,omitempty"`
 }
 
 // providerMetaFile is the on-disk shape of the sidecar. It is an ordered array
@@ -152,18 +163,58 @@ func takeMetaBlock(frag map[string]any) any {
 	return sds
 }
 
-// providerIDs returns the sorted keys of a fragment's "provider" block.
+// providerIDs returns the sorted ids a fragment declares, in its "provider"
+// (1.x schema) and "providers" (2.x schema) blocks.
 func providerIDs(frag map[string]any) []string {
-	block, _ := frag["provider"].(map[string]any)
-	if len(block) == 0 {
+	seen := map[string]bool{}
+	for _, key := range []string{"provider", "providers"} {
+		block, _ := frag[key].(map[string]any)
+		for id := range block {
+			seen[id] = true
+		}
+	}
+	if len(seen) == 0 {
 		return nil
 	}
-	ids := make([]string, 0, len(block))
-	for id := range block {
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// schemaConflicts returns the ids declared in one schema by frag and in the
+// other by frag itself or by merged, sorted. opencode 2.x lets a "providers"
+// block replace the one it converts from "provider", so a provider declared
+// both ways would silently lose settings such as its address.
+func schemaConflicts(merged, frag map[string]any) []string {
+	block := func(doc map[string]any, key string) map[string]any {
+		b, _ := doc[key].(map[string]any)
+		return b
+	}
+	v1, v2 := block(frag, "provider"), block(frag, "providers")
+	mv1, mv2 := block(merged, "provider"), block(merged, "providers")
+	seen := map[string]bool{}
+	for id := range v1 {
+		if _, ok := v2[id]; ok {
+			seen[id] = true
+		}
+		if _, ok := mv2[id]; ok {
+			seen[id] = true
+		}
+	}
+	for id := range v2 {
+		if _, ok := mv1[id]; ok {
+			seen[id] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // parseMetaBlock extracts the auth and presets sub-blocks, tolerating anything
@@ -184,6 +235,17 @@ func parseMetaBlock(raw any) (ProviderAuthMeta, map[string]string) {
 		auth.Label, _ = a["label"].(string)
 		auth.Help, _ = a["help"].(string)
 		auth.HelpURL, _ = a["helpUrl"].(string)
+		auth.Issuer, _ = a["issuer"].(string)
+		auth.ClientID, _ = a["clientId"].(string)
+		auth.RedirectURI, _ = a["redirectUri"].(string)
+		auth.Bearer, _ = a["bearer"].(string)
+		if list, ok := a["scopes"].([]any); ok {
+			for _, s := range list {
+				if s, ok := s.(string); ok && strings.TrimSpace(s) != "" {
+					auth.Scopes = append(auth.Scopes, strings.TrimSpace(s))
+				}
+			}
+		}
 	}
 
 	var presets map[string]string

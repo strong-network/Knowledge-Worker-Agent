@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/entra"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/layout"
 )
 
@@ -54,7 +55,30 @@ type mcpMetaEntry struct {
 		ClientID string `json:"clientId"`
 		Tenant   string `json:"tenant"`
 	} `json:"auth"`
-	Description string `json:"description"`
+	Description string      `json:"description"`
+	Access      *AccessMeta `json:"access"`
+}
+
+// AccessMeta is what a connector's artifact says about its tools: which read
+// and which make changes, the setting a user starts with ("read" or "write"),
+// a cap ("read"), and what the tools that make changes do, for the
+// confirmation.
+type AccessMeta struct {
+	Default string   `json:"default"`
+	Max     string   `json:"max"`
+	Changes string   `json:"changes"`
+	Reads   []string `json:"reads"`
+	Writes  []string `json:"writes"`
+}
+
+// Access returns the kwa.access block of an assigned connector; ok is false
+// when it has none.
+func Access(name string) (AccessMeta, bool) {
+	p, ok := provisionedServers()[strings.ToLower(strings.TrimSpace(name))]
+	if !ok || p.Meta.Access == nil {
+		return AccessMeta{}, false
+	}
+	return *p.Meta.Access, true
 }
 
 type mcpMetaDoc struct {
@@ -266,6 +290,42 @@ func EntraApp(name string) (clientID, tenant string) {
 	return strings.TrimSpace(p.Meta.Auth.ClientID), strings.TrimSpace(p.Meta.Auth.Tenant)
 }
 
+// MicrosoftApp returns the app an assigned "entra" server signs in with: the
+// one its artifact names, over KWA_ENTRA_CLIENT_ID and KWA_ENTRA_TENANT_ID.
+// ok is false for any other server, or when no well-formed app is named.
+func MicrosoftApp(name string) (entra.App, bool) {
+	p, ok := provisionedServers()[strings.ToLower(strings.TrimSpace(name))]
+	if !ok || !strings.EqualFold(strings.TrimSpace(p.Meta.Auth.Type), string(AuthEntra)) {
+		return entra.App{}, false
+	}
+	app, _ := entra.Configured()
+	if id := strings.TrimSpace(p.Meta.Auth.ClientID); id != "" {
+		app.ClientID = id
+	}
+	if t := strings.TrimSpace(p.Meta.Auth.Tenant); t != "" {
+		app.Tenant = t
+	}
+	return entra.NewApp(app.ClientID, app.Tenant)
+}
+
+// EntraConnectors returns the turned-on remote connectors whose artifact says
+// they sign in with Microsoft Entra ID, which can share one sign-in.
+func EntraConnectors() []string {
+	prov := provisionedServers()
+	views, err := listServers()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, v := range views {
+		p, ok := prov[strings.ToLower(v.Name)]
+		if ok && v.Enabled && v.Type == "remote" && v.URL != "" && strings.EqualFold(strings.TrimSpace(p.Meta.Auth.Type), string(AuthEntra)) {
+			out = append(out, v.Name)
+		}
+	}
+	return out
+}
+
 // ShadowedServers returns the user's own servers that an assigned server of the
 // same name hides: Global entries defining more than the "enabled" toggle the
 // provisioning stub carries. The platform definition wins, so theirs is unused.
@@ -427,4 +487,36 @@ func RemoveUnassignedStubs(logw io.Writer) {
 	}
 	fmt.Fprintf(logw, "  ✓ MCP provisioning: removed %d server(s) no longer assigned: %s\n",
 		len(removed), strings.Join(removed, ", "))
+}
+
+// Connector is what the Access setting needs about a configured connector.
+type Connector struct {
+	// Name is the configured spelling, which opencode's tool names start with.
+	Name string
+	// Label is the artifact's name for it, or else the name.
+	Label   string
+	Enabled bool
+	// Access is the artifact's kwa.access block; nil when it has none.
+	Access *AccessMeta
+}
+
+// Connectors returns every configured connector, the user's and assigned ones.
+func Connectors() []Connector {
+	views, err := listServers()
+	if err != nil {
+		return nil
+	}
+	prov := provisionedServers()
+	out := make([]Connector, 0, len(views))
+	for _, v := range views {
+		c := Connector{Name: v.Name, Label: v.Label, Enabled: v.Enabled}
+		if c.Label == "" {
+			c.Label = v.Name
+		}
+		if p, ok := prov[strings.ToLower(v.Name)]; ok {
+			c.Access = p.Meta.Access
+		}
+		out = append(out, c)
+	}
+	return out
 }

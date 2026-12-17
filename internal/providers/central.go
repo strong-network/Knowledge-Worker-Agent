@@ -43,11 +43,16 @@ func platformConfigDir() string { return layout.PlatformConfig() }
 type providerMetaEntry struct {
 	ID   string `json:"id"`
 	Auth struct {
-		Type      string `json:"type"`
-		SecretRef string `json:"secretRef"`
-		Label     string `json:"label"`
-		Help      string `json:"help"`
-		HelpURL   string `json:"helpUrl"`
+		Type        string   `json:"type"`
+		SecretRef   string   `json:"secretRef"`
+		Label       string   `json:"label"`
+		Help        string   `json:"help"`
+		HelpURL     string   `json:"helpUrl"`
+		Issuer      string   `json:"issuer"`
+		ClientID    string   `json:"clientId"`
+		RedirectURI string   `json:"redirectUri"`
+		Scopes      []string `json:"scopes"`
+		Bearer      string   `json:"bearer"`
 	} `json:"auth"`
 	Presets     map[string]string `json:"presets"`
 	Endpoints   []Endpoint        `json:"endpoints"`
@@ -164,8 +169,19 @@ func providerFromMeta(m providerMetaEntry) Provider {
 		Description: strings.TrimSpace(m.Description),
 	}
 	// An artifact that omits kwa.auth.type gets the type the user can act on.
-	if p.AuthType != AuthManaged {
+	switch p.AuthType {
+	case "":
 		p.AuthType = AuthUserKey
+	case AuthUserKey, AuthManaged:
+	case AuthOIDC:
+		return withOIDCState(p)
+	default:
+		// A key field for a sign-in this version doesn't know would accept
+		// anything and fail on the first message.
+		p.AuthType = AuthUnsupported
+		p.Reason = ReasonUnsupportedAuth
+		p.AuthNote = "This provider needs a newer version of Knowledge Worker Agent."
+		return p
 	}
 
 	if p.AuthType == AuthManaged {
@@ -286,15 +302,15 @@ func secretReady(ref string) bool {
 	return err == nil && !info.IsDir() && info.Size() > 0
 }
 
-// declaredProviderIDs returns the ids in the materialized opencode.json's
-// "provider" block.
+// declaredProviderIDs returns the ids the materialized opencode.json declares,
+// in its "provider" and "providers" blocks.
 func declaredProviderIDs(path string) (map[string]bool, error) {
-	block, err := readProviderBlocks(path)
+	blocks, err := readProviderBlocks(path)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]bool, len(block))
-	for _, id := range sortedIDs(block) {
+	out := make(map[string]bool, len(blocks))
+	for id := range blocks {
 		if strings.TrimSpace(id) != "" {
 			out[id] = true
 		}
@@ -302,8 +318,40 @@ func declaredProviderIDs(path string) (map[string]bool, error) {
 	return out, nil
 }
 
-// readProviderBlocks returns the "provider" block of a materialized opencode.json.
-func readProviderBlocks(path string) (map[string]any, error) {
+// providerBlock is one provider's block in opencode.json, in opencode 1.x's
+// schema ("provider", with "options") or 2.x's ("providers", with "settings").
+type providerBlock struct {
+	raw map[string]any
+	v2  bool
+}
+
+// baseURL returns the address the block gives, as written.
+func (b providerBlock) baseURL() string {
+	key := "options"
+	if b.v2 {
+		key = "settings"
+	}
+	m, _ := b.raw[key].(map[string]any)
+	s, _ := m["baseURL"].(string)
+	return s
+}
+
+// headers returns the headers the block gives, as written.
+func (b providerBlock) headers() map[string]any {
+	if b.v2 {
+		h, _ := b.raw["headers"].(map[string]any)
+		return h
+	}
+	opts, _ := b.raw["options"].(map[string]any)
+	h, _ := opts["headers"].(map[string]any)
+	return h
+}
+
+// readProviderBlocks returns every provider block of a materialized
+// opencode.json, by id. The materializer refuses an artifact that declares a
+// provider in both schemas; should both be there anyway, the 2.x block wins,
+// as it does in opencode.
+func readProviderBlocks(path string) (map[string]providerBlock, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -315,23 +363,29 @@ func readProviderBlocks(path string) (map[string]any, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("parse materialized config: %w", err)
 	}
-	block, _ := doc["provider"].(map[string]any)
-	return block, nil
+	out := map[string]providerBlock{}
+	for _, key := range []string{"provider", "providers"} {
+		block, _ := doc[key].(map[string]any)
+		for id, b := range block {
+			m, _ := b.(map[string]any)
+			out[id] = providerBlock{raw: m, v2: key == "providers"}
+		}
+	}
+	return out, nil
 }
 
 // configuredBlock returns one provider's block from the platform
-// configuration, or nil when it declares none.
-func configuredBlock(providerID string) map[string]any {
+// configuration; its raw map is nil when it declares none.
+func configuredBlock(providerID string) providerBlock {
 	dir := configDirFn()
 	if dir == "" {
-		return nil
+		return providerBlock{}
 	}
 	blocks, err := readProviderBlocks(filepath.Join(dir, "opencode.json"))
 	if err != nil {
-		return nil
+		return providerBlock{}
 	}
-	b, _ := blocks[providerID].(map[string]any)
-	return b
+	return blocks[providerID]
 }
 
 // readProviderMeta reads the sidecar, preserving order. A missing or malformed

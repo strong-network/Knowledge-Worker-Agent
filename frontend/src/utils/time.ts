@@ -59,3 +59,23 @@ export function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB'
 }
+
+/**
+ * A chat list row's date: Today, Yesterday, 2d to 6d, then "Oct 16" this year
+ * or "Oct 2025" before. Days are calendar days on this browser's clock.
+ */
+export function formatCompactDate(at: number, now: number = Date.now()): string {
+  if (!at) return ''
+  const d = new Date(at)
+  const today = new Date(now)
+  const days = Math.round(
+    (new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime() -
+      new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / DAY,
+  )
+  if (days <= 0) return 'Today'
+  if (days === 1) return 'Yesterday'
+  if (days < 7) return `${days}d`
+  return d.getFullYear() === today.getFullYear()
+    ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    : d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' })
+}

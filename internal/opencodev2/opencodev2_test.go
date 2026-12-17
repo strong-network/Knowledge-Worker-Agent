@@ -156,6 +156,70 @@ func fakeOpencode(mode string, args []string) int {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		})
+		// Sessions and their own permission rules, kept in memory.
+		var sesMu sync.Mutex
+		sessions := map[string][]any{}
+		nextSes := 0
+		reply := func(w http.ResponseWriter, id string) {
+			b, _ := json.Marshal(map[string]any{"data": map[string]any{"id": id, "permissions": sessions[id]}})
+			w.Write(b)
+		}
+		mux.HandleFunc("POST /api/session", func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Location    map[string]string `json:"location"`
+				Permissions []any             `json:"permissions"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sesMu.Lock()
+			defer sesMu.Unlock()
+			nextSes++
+			id := fmt.Sprintf("ses_%d", nextSes)
+			sessions[id] = body.Permissions
+			reply(w, id)
+		})
+		mux.HandleFunc("GET /api/session/{id}", func(w http.ResponseWriter, r *http.Request) {
+			sesMu.Lock()
+			defer sesMu.Unlock()
+			if _, ok := sessions[r.PathValue("id")]; !ok {
+				http.NotFound(w, r)
+				return
+			}
+			reply(w, r.PathValue("id"))
+		})
+		mux.HandleFunc("PATCH /api/session/{id}", func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Permissions []any `json:"permissions"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sesMu.Lock()
+			defer sesMu.Unlock()
+			sessions[r.PathValue("id")] = body.Permissions
+			w.WriteHeader(http.StatusNoContent)
+		})
+		// History, newest first: ses_compacted was compacted once, and a later
+		// compaction failed.
+		mux.HandleFunc("GET /api/session/{id}/message", func(w http.ResponseWriter, r *http.Request) {
+			data := []any{}
+			if r.PathValue("id") == "ses_compacted" {
+				data = []any{
+					map[string]any{"id": "msg_5", "type": "idle"},
+					map[string]any{"id": "msg_4", "type": "compaction", "status": "failed", "reason": "auto"},
+					map[string]any{"id": "msg_3", "type": "assistant"},
+					map[string]any{"id": "msg_2", "type": "compaction", "status": "completed", "reason": "auto"},
+					map[string]any{"id": "msg_1", "type": "user"},
+				}
+			}
+			b, _ := json.Marshal(map[string]any{"data": data})
+			w.Write(b)
+		})
+		mux.HandleFunc("POST /api/session/{id}/fork", func(w http.ResponseWriter, r *http.Request) {
+			sesMu.Lock()
+			defer sesMu.Unlock()
+			nextSes++
+			id := fmt.Sprintf("ses_%d", nextSes)
+			sessions[id] = sessions[r.PathValue("id")]
+			reply(w, id)
+		})
 		auth := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if u, p, ok := r.BasicAuth(); !ok || u != "opencode" || p != password {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -308,6 +372,21 @@ func TestRunMessageMovesOnlyARunsMessage(t *testing.T) {
 		rest, message, _ := runMessage(strings.Fields(tc.args))
 		if strings.Join(rest, " ") != tc.rest || message != tc.message {
 			t.Errorf("%q: rest %q message %q", tc.args, strings.Join(rest, " "), message)
+		}
+	}
+}
+
+func TestChildEnvTurnsOffClaudeMDUnlessTheEnvironmentDecides(t *testing.T) {
+	for _, tc := range []struct {
+		env  []string
+		want string
+	}{
+		{[]string{"HOME=/h", "PWD=/x"}, "HOME=/h OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1"},
+		{[]string{"OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=0"}, "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=0"},
+		{[]string{"OPENCODE_DISABLE_CLAUDE_CODE=1"}, "OPENCODE_DISABLE_CLAUDE_CODE=1"},
+	} {
+		if got := strings.Join(childEnv(tc.env), " "); got != tc.want {
+			t.Errorf("childEnv(%q) = %q, want %q", tc.env, got, tc.want)
 		}
 	}
 }

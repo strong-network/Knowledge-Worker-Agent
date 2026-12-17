@@ -151,6 +151,8 @@ func fakeAskingOpencode(t *testing.T, tail string) config.SessionConfig {
 
 // No one answers a scheduled run, so it goes on with an assumption, as before.
 func TestAnUnattendedRunDoesNotStopAtAQuestion(t *testing.T) {
+	// Its session is made with rules first: it can't change reminders.
+	useFakeSessions(t)
 	cfg := fakeAskingOpencode(t, "")
 	cfg.Unattended = true
 	events, _ := RunStream("q-test", "make the tickets", cfg)

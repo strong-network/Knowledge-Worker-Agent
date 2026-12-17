@@ -304,3 +304,29 @@ func TestTakeMCPMetaKeepsTheEntraApp(t *testing.T) {
 		t.Errorf("meta = %+v", got)
 	}
 }
+
+// kwa.access classifies the tools. A value it doesn't know becomes the safer
+// one, and anything malformed is left out rather than failing the run.
+func TestTakeMCPMetaReadsAccess(t *testing.T) {
+	frag := func(access any) map[string]any {
+		return map[string]any{
+			"mcp": map[string]any{"mail": map[string]any{"type": "remote", "url": "https://mail.example.com/mcp"}},
+			"kwa": map[string]any{"access": access},
+		}
+	}
+	got, _ := takeMCPMeta("mcp.mail.v1", frag(map[string]any{
+		"default": "Write", "max": "everything", "changes": "  send   and delete email ",
+		"reads": []any{"GetMessage", " ", 7, "SearchMessages"}, "writes": []any{"SendMail"},
+	}))
+	a := got[0].Access
+	if a == nil || a.Default != "write" || a.Max != "read" || a.Changes != "send and delete email" ||
+		strings.Join(a.Reads, ",") != "GetMessage,SearchMessages" || strings.Join(a.Writes, ",") != "SendMail" {
+		t.Errorf("access = %+v", a)
+	}
+	if got, _ := takeMCPMeta("mcp.mail.v1", frag("read only")); got[0].Access != nil {
+		t.Errorf("a malformed block: %+v", got[0].Access)
+	}
+	if got, _ := takeMCPMeta("mcp.mail.v1", frag(map[string]any{})); got[0].Access == nil || got[0].Access.Default != "" {
+		t.Errorf("an empty block: %+v", got[0].Access)
+	}
+}

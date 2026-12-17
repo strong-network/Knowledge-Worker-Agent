@@ -14,6 +14,10 @@ import { useUiStore } from './ui'
 import { useNotifications } from '../composables/useNotifications'
 import { TurnFollower, type TurnStart } from '../utils/turnFollower'
 import { useShareStore } from './share'
+import { track } from '../analytics'
+import type { TurnOutcome } from '../analytics/events'
+import { useRemindersStore } from './reminders'
+import { useMemoryStore } from './memory'
 
 // How close to the end still counts as "following along". Loose enough to
 // survive a stray trackpad nudge or the sub-pixel rounding you get on zoomed
@@ -36,11 +40,22 @@ export interface ToolCall {
   // server-side (the tool name alone cannot be split reliably) and empty for
   // ordinary built-in tools like read or bash.
   mcpServer?: string
+  // Where a blocked call can be allowed, when a connector's Access setting
+  // refused it; or, on a failed call, why Microsoft refused it.
+  hint?: string
   // Subagent (`task`) live progress: the child's current activity label (its
   // tool name only) and how many progress heartbeats have arrived. Shown on a
   // running `task` row so a delegation doesn't look frozen.
   progress?: string
   progressSteps?: number
+}
+
+// A job the turn waits for after its reply: opencode runs shell commands and
+// subagents in the background, and the turn ends once they have.
+export interface BackgroundJob {
+  id: string
+  kind: string
+  title: string
 }
 
 export interface QuestionEvent {
@@ -72,6 +87,8 @@ export interface SessionChatState {
   queuedMessages: ServerQueuedPrompt[]
   notifiedQuestionKey: string | null
   stepCount: number
+  // The background jobs the turn waits for, until its next step.
+  backgroundJobs: BackgroundJob[]
   // The turn this tab is showing live, from its stream's first frame.
   // Null while a stream has not said yet; kept once it ends, so the same turn
   // arriving on /events is recognised.
@@ -93,6 +110,7 @@ function newState(): SessionChatState {
     queuedMessages: [],
     notifiedQuestionKey: null,
     stepCount: 0,
+    backgroundJobs: [],
     turnId: null,
     followed: false,
     completedTurns: 0,
@@ -151,6 +169,10 @@ export const useChatStore = defineStore('chat', () => {
     const id = currentId()
     return id ? states.value.get(id)?.stepCount || 0 : 0
   })
+  const backgroundJobs = computed<BackgroundJob[]>(() => {
+    const id = currentId()
+    return id ? states.value.get(id)?.backgroundJobs || [] : []
+  })
   const completedTurns = computed<number>(() => {
     const id = currentId()
     return id ? states.value.get(id)?.completedTurns || 0 : 0
@@ -174,6 +196,11 @@ export const useChatStore = defineStore('chat', () => {
     return !!states.value.get(sessionId)?.streaming
   }
 
+  // Whether a turn this tab followed stopped at the agent's questions.
+  function hasQuestion(sessionId: string): boolean {
+    return !!states.value.get(sessionId)?.currentQuestion
+  }
+
   function resetState(s: SessionChatState) {
     s.streaming = false
     s.streamingContent = ''
@@ -182,6 +209,7 @@ export const useChatStore = defineStore('chat', () => {
     s.errorMessage = null
     s.notifiedQuestionKey = null
     s.stepCount = 0
+    s.backgroundJobs = []
     s.turnId = null
     s.followed = false
   }
@@ -298,6 +326,7 @@ export const useChatStore = defineStore('chat', () => {
     sessionsStore.addMessage(sessionId, reply)
     scrollToBottomIfActive(sessionId)
 
+    turnStarts.set(sessionId, Date.now())
     s.abortController = streamChat(
       sessionId,
       prompt,
@@ -307,6 +336,7 @@ export const useChatStore = defineStore('chat', () => {
           // Someone else's turn is running, so the server queued this prompt.
           // It is not in the transcript yet: show it in the queue until its
           // turn arrives, rather than above a reply that is not its own.
+          turnStarts.delete(sessionId!)
           dropMessages(sessionId!, [asked, reply])
           refreshQueue(sessionId!)
         }
@@ -315,6 +345,7 @@ export const useChatStore = defineStore('chat', () => {
       () => finalize(sessionId!),
       (err) => {
         console.error(`[session ${sessionId}] Stream error:`, err)
+        endTurn(sessionId!, 'error')
         s.streaming = false
         pumpFollower(sessionId!)
         if (err instanceof ChatGoneError) {
@@ -713,16 +744,37 @@ export const useChatStore = defineStore('chat', () => {
         }
         break
 
+      case 'reminder_set':
+        // KWA added a reminder for this turn: the chat shows a Reminder set row.
+        if (data?.reminder) useRemindersStore().noteSet(data.reminder)
+        break
+
+      case 'memory_changed':
+        // The agent kept or forgot a note in this turn: the chat shows a row.
+        if (data?.note && (data.action === 'remembered' || data.action === 'forgot')) {
+          useMemoryStore().noteChanged(sessionId, data.action, data.note, data.turn_id || s.turnId || '')
+        }
+        break
+
       case 'chunk':
+        s.backgroundJobs = []
         s.streamingContent += (data.content || data.text || '')
         sessionsStore.updateLastAssistantMessage(sessionId, s.streamingContent)
         scrollToBottomIfActive(sessionId)
         break
 
+      case 'background_wait':
+        // The reply so far is done; the turn waits for the jobs the agent
+        // left running, then the agent answers their results.
+        s.backgroundJobs = Array.isArray(data.jobs) ? data.jobs : []
+        scrollToBottomIfActive(sessionId)
+        break
+
       case 'tool_call': {
+        s.backgroundJobs = []
         const callId = data.call_id || `${data.tool || data.name}_${s.toolCalls.length}`
         const toolName = data.tool || data.name || 'unknown'
-        const argsStr = typeof data.args === 'object' ? JSON.stringify(data.args) : (data.args || data.input || '')
+        const argsStr = data.args && typeof data.args === 'object' ? JSON.stringify(data.args) : (data.args || data.input || '')
         // A repeated call_id means an update to an existing tool row — used
         // by the todo tool, which re-sends the whole checklist under a
         // stable id as items move pending → in_progress → completed. Update
@@ -775,6 +827,7 @@ export const useChatStore = defineStore('chat', () => {
         if (target) {
           target.status = data.success === false ? 'error' : 'done'
           target.output = data.output || data.result || ''
+          target.hint = data.hint || ''
           // A tool_done matched by name or by "any running" may be the first
           // frame that carries the attribution, so fill it in if it is still
           // missing rather than assuming tool_call already set it.
@@ -796,17 +849,21 @@ export const useChatStore = defineStore('chat', () => {
         const callId = data.call_id
         const toolName = data.tool || data.name || ''
         let target = s.toolCalls.find(t => t.callId === callId)
-        if (!target) {
+        // A call inside a Code Mode program ("<id>/<n>") has no row of its own
+        // until now, so it must not take over another running row.
+        const programCall = typeof callId === 'string' && callId.includes('/')
+        if (!target && !programCall) {
           target = [...s.toolCalls].reverse().find(
             t => t.name === toolName && t.status === 'running'
           )
         }
-        if (!target && s.toolCalls.length > 0) {
+        if (!target && !programCall && s.toolCalls.length > 0) {
           target = [...s.toolCalls].reverse().find(t => t.status === 'running')
         }
         if (target) {
           target.status = 'blocked'
           target.output = data.reason || data.output || 'Permission denied'
+          target.hint = data.hint || ''
           if (!target.mcpServer && data.mcp_server) target.mcpServer = data.mcp_server
         } else {
           // No matching row (e.g. the tool_call frame was missed) — append
@@ -814,9 +871,10 @@ export const useChatStore = defineStore('chat', () => {
           s.toolCalls.push({
             name: toolName || 'tool',
             callId: callId || `blocked_${s.toolCalls.length}`,
-            args: typeof data.args === 'object' ? JSON.stringify(data.args) : (data.args || ''),
+            args: data.args && typeof data.args === 'object' ? JSON.stringify(data.args) : (data.args || ''),
             status: 'blocked',
             output: data.reason || data.output || 'Permission denied',
+            hint: data.hint || '',
             mcpServer: data.mcp_server || '',
           })
         }
@@ -883,6 +941,7 @@ export const useChatStore = defineStore('chat', () => {
         // can become more assertive ("Working…") as the agent makes progress
         // through steps.
         s.stepCount += 1
+        s.backgroundJobs = []
         // A demoted subagent heartbeat carries the child's current tool as a
         // label (data.tool, possibly empty). Attach it to any running `task`
         // row so the delegation shows live progress instead of a frozen pill.
@@ -913,8 +972,10 @@ export const useChatStore = defineStore('chat', () => {
   function finalize(sessionId: string) {
     const sessionsStore = useSessionsStore()
     const s = getState(sessionId)
+    endTurn(sessionId, s.currentQuestion ? 'question' : s.errorMessage ? 'error' : 'done')
     if (s.streaming && !s.errorMessage) s.completedTurns += 1
     s.streaming = false
+    s.backgroundJobs = []
     if (s.streamingContent) {
       sessionsStore.updateLastAssistantMessage(sessionId, s.streamingContent)
     }
@@ -942,9 +1003,24 @@ export const useChatStore = defineStore('chat', () => {
     // server keeps the backend process running (so work survives a reload).
     // Tell the server to actually stop the turn. Best-effort/fire-and-forget.
     if (wasStreaming) {
+      endTurn(sessionId, 'stopped')
       void stopChat(sessionId)
     }
     pumpFollower(sessionId)
+  }
+
+  // Usage analytics: how turns this tab started ended, never what they said.
+  // Turns followed from elsewhere aren't counted here.
+  const turnStarts = new Map<string, number>()
+  function endTurn(sessionId: string, outcome: TurnOutcome) {
+    const started = turnStarts.get(sessionId)
+    if (started === undefined) return
+    turnStarts.delete(sessionId)
+    track('chat_turn_finished', {
+      outcome,
+      duration_s: Math.round((Date.now() - started) / 1000),
+      tool_calls: getState(sessionId).toolCalls.length,
+    })
   }
 
   // opencode takes no answer mid-turn, so the answer goes out as the next message.
@@ -1013,9 +1089,9 @@ export const useChatStore = defineStore('chat', () => {
   return {
     // reactive proxies for the active session
     streaming, streamingContent, toolCalls, currentQuestion, errorMessage, queuedMessage, queuedMessages,
-    stepCount, completedTurns, streamingFollowed,
+    stepCount, backgroundJobs, completedTurns, streamingFollowed,
     // global helpers
-    anyStreaming, isStreamingSession, getState,
+    anyStreaming, isStreamingSession, hasQuestion, getState,
     // actions
     sendMessage, abortAndSend, queueMessage, clearQueue, removeQueuedMessage, refreshQueue, stopStreaming, answerQuestion,
     handleEvent, finalize, dropSession, attachStream,

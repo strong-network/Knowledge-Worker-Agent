@@ -22,6 +22,8 @@ import (
 var (
 	ownedMu sync.Mutex
 	owned   = map[string]bool{}
+	// ownedText is each owned server's name and text for the Connectors list.
+	ownedText = map[string]DefaultServer{}
 )
 
 // IsOwned reports whether Knowledge Worker Agent rewrites this server's
@@ -31,6 +33,26 @@ func IsOwned(name string) bool {
 	ownedMu.Lock()
 	defer ownedMu.Unlock()
 	return owned[strings.ToLower(strings.TrimSpace(name))]
+}
+
+// withOwnedText gives an owned server its name and text for the list.
+func withOwnedText(sv serverView) serverView {
+	ownedMu.Lock()
+	t, ok := ownedText[strings.ToLower(strings.TrimSpace(sv.Name))]
+	ownedMu.Unlock()
+	if !ok {
+		return sv
+	}
+	if sv.Label == "" {
+		sv.Label = t.Label
+	}
+	if sv.Description == "" {
+		sv.Description = t.Description
+	}
+	if sv.Help == "" {
+		sv.Help = t.Help
+	}
+	return sv
 }
 
 func ownedRefusal(name string) string {
@@ -47,6 +69,7 @@ func EnsureOwnedServer(logw io.Writer, s DefaultServer) {
 	}
 	ownedMu.Lock()
 	owned[strings.ToLower(s.Name)] = true
+	ownedText[strings.ToLower(s.Name)] = DefaultServer{Label: s.Label, Description: s.Description, Help: s.Help}
 	ownedMu.Unlock()
 
 	existing, ok, err := getServer(s.Name)

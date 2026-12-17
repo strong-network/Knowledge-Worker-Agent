@@ -64,8 +64,8 @@ func TestOverlayLayersThePlatformFolder(t *testing.T) {
 	if got := doc["skills"].([]any); len(got) != 1 || got[0] != filepath.Join(platform, "skills") {
 		t.Errorf("skills = %v", got)
 	}
-	if got := doc["instructions"].([]any); len(got) != 1 || got[0] != "context/team.md" {
-		t.Errorf("instructions changed: %v", got)
+	if got := doc["instructions"].([]any); len(got) != 1 || got[0] != filepath.Join(platform, "context", "team.md") {
+		t.Errorf("instructions not anchored to the platform folder: %v", got)
 	}
 	agents := doc["agent"].(map[string]any)
 	analyst := agents["analyst"].(map[string]any)
@@ -97,6 +97,9 @@ func TestOverlayLayersThePlatformFolder(t *testing.T) {
 	if perm := doc["permission"].(map[string]any); perm["external_directory"] != "ask" {
 		t.Errorf("permission = %v", perm)
 	}
+	if doc["automations"] != false {
+		t.Errorf("automations = %v, want them off", doc["automations"])
+	}
 }
 
 func TestOverlayKeepsWhatThePlatformSets(t *testing.T) {
@@ -104,6 +107,7 @@ func TestOverlayKeepsWhatThePlatformSets(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	writeFile(t, filepath.Join(platform, "opencode.json"), `{
   "permission": {"external_directory": "allow"},
+  "automations": true,
   "experimental": {"other": 1},
   "agent": {"analyst": {"prompt": "From the config"}}
 }`)
@@ -116,11 +120,40 @@ func TestOverlayKeepsWhatThePlatformSets(t *testing.T) {
 	if perm := doc["permission"].(map[string]any); perm["external_directory"] != "allow" {
 		t.Errorf("permission = %v", perm)
 	}
+	if doc["automations"] != true {
+		t.Errorf("automations = %v, want the platform's setting", doc["automations"])
+	}
 	if exp := doc["experimental"].(map[string]any); exp["other"] != float64(1) || exp["todo"] != true {
 		t.Errorf("experimental = %v", exp)
 	}
 	if a := doc["agent"].(map[string]any)["analyst"].(map[string]any); a["prompt"] != "From the config" {
 		t.Errorf("analyst = %v", a)
+	}
+}
+
+func TestOverlayLetsTheProviderSignInRewriteAddresses(t *testing.T) {
+	platform := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writeFile(t, filepath.Join(platform, "opencode.json"),
+		`{"providers": {"gateway": {"settings": {"baseURL": "https://gateway.example.com/v1"}}}}`)
+	prev := RewriteProviders
+	RewriteProviders = func(doc map[string]any) {
+		doc["providers"].(map[string]any)["gateway"].(map[string]any)["settings"].(map[string]any)["baseURL"] = "http://127.0.0.1:9/v1"
+	}
+	t.Cleanup(func() { RewriteProviders = prev })
+
+	path, err := writeOverlay(platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := readOverlay(t, path)["providers"].(map[string]any)["gateway"].(map[string]any)["settings"].(map[string]any)
+	if settings["baseURL"] != "http://127.0.0.1:9/v1" {
+		t.Errorf("baseURL = %v", settings["baseURL"])
+	}
+	// The assigned address stays in the platform folder, where KWA reads it.
+	b, _ := os.ReadFile(filepath.Join(platform, "opencode.json"))
+	if !strings.Contains(string(b), "https://gateway.example.com/v1") {
+		t.Errorf("the platform's opencode.json changed: %s", b)
 	}
 }
 
@@ -343,5 +376,110 @@ func TestEnvChangesNamesOnly(t *testing.T) {
 	}
 	if envChanges([]string{"A=1"}, []string{"A=1"}) != nil {
 		t.Error("equal environments reported a change")
+	}
+}
+
+// The connectors' Access settings come after the platform's own rules: a
+// permission that is one word for every tool keeps that word for "*", and
+// the policies follow the platform's.
+func TestOverlayCarriesConnectorRules(t *testing.T) {
+	platform := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writeFile(t, filepath.Join(platform, "opencode.json"), `{"permission": "allow",
+  "policies": [{"action": "provider.use", "resource": "openai", "effect": "deny"}]}`)
+	old := ConnectorRules
+	ConnectorRules = func() (map[string]string, []map[string]any) {
+		return map[string]string{"mail_*": "deny", "mail_Get": "allow"},
+			[]map[string]any{{"action": "tool.use", "resource": "mail_*:*", "effect": "deny"}, {"action": "tool.use", "resource": "mail_Get:*", "effect": "allow"}}
+	}
+	t.Cleanup(func() { ConnectorRules = old })
+	path, err := writeOverlay(platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	doc := readOverlay(t, path)
+	perm, _ := doc["permission"].(map[string]any)
+	if perm["*"] != "allow" || perm["mail_*"] != "deny" || perm["mail_Get"] != "allow" {
+		t.Errorf("permission %v", perm)
+	}
+	// The written order is the order opencode applies them in: the last matching rule wins.
+	text := string(raw)
+	if i, j, k := strings.Index(text, `"*": "allow"`), strings.Index(text, `"mail_*": "deny"`), strings.Index(text, `"mail_Get": "allow"`); !(i < j && j < k) {
+		t.Errorf("rules out of order:\n%s", text)
+	}
+	policies, _ := doc["policies"].([]any)
+	last, _ := policies[len(policies)-1].(map[string]any)
+	if len(policies) != 5 || last["resource"] != "mail_Get:*" {
+		t.Errorf("policies %v", policies)
+	}
+}
+
+// What KWA tells the model goes in a file of its own, after the platform's
+// instructions; with nothing to tell, the file goes and nothing is added.
+func TestOverlayAddsKWAsInstructions(t *testing.T) {
+	platform := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writeFile(t, filepath.Join(platform, "opencode.json"), `{"instructions": ["context/team.md"]}`)
+	old := Instructions
+	t.Cleanup(func() { Instructions = old })
+	file := filepath.Join(platform, instructionsName)
+
+	Instructions = func() string { return "# Microsoft connectors\n" }
+	path, err := writeOverlay(platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := readOverlay(t, path)["instructions"].([]any)
+	if len(list) != 2 || list[0] != filepath.Join(platform, "context", "team.md") || list[1] != file {
+		t.Errorf("instructions %v", list)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "# Microsoft connectors\n" {
+		t.Errorf("file %q", b)
+	}
+
+	Instructions = func() string { return "" }
+	if path, err = writeOverlay(platform); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = readOverlay(t, path)["instructions"].([]any)
+	if len(list) != 1 {
+		t.Errorf("instructions %v", list)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the file stayed: %v", err)
+	}
+}
+
+// 2.x resolves a relative instruction against the chat's folder or the global
+// configuration, not the platform folder, and skips it silently when it isn't
+// there, so the platform's are made absolute. URLs, ~/ and absolute paths stay.
+func TestOverlayAnchorsInstructions(t *testing.T) {
+	platform := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	writeFile(t, filepath.Join(platform, "opencode.json"), `{"instructions": [
+  "context/a.md", "context/*.md", "/etc/team.md", "~/notes.md", "https://example.com/i.md"
+]}`)
+	old := Instructions
+	t.Cleanup(func() { Instructions = old })
+	Instructions = nil
+
+	path, err := writeOverlay(platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := readOverlay(t, path)["instructions"].([]any)
+	want := []any{
+		filepath.Join(platform, "context", "a.md"),
+		filepath.Join(platform, "context", "*.md"),
+		"/etc/team.md", "~/notes.md", "https://example.com/i.md",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("instructions %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("instructions[%d] = %v, want %v", i, got[i], want[i])
+		}
 	}
 }

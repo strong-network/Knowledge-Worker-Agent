@@ -7,6 +7,7 @@ import * as api from '../api'
 import type { Project, Session } from '../api'
 import { useSessionsStore } from './sessions'
 import { loadExpandedIds, saveExpandedIds } from '../utils/sectionState'
+import { track } from '../analytics'
 
 // Projects store: the user's projects, their chats, and CRUD.
 export const useProjectsStore = defineStore('projects', () => {
@@ -116,6 +117,7 @@ export const useProjectsStore = defineStore('projects', () => {
   async function createProject(input: { name: string; description?: string; repo_url?: string }) {
     const p = await api.createProject(input)
     projects.value.unshift(p)
+    track('project_created', {})
     return p
   }
 

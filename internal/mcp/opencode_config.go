@@ -110,21 +110,46 @@ type serverView struct {
 	// Microsoft is the Microsoft sign-in Knowledge Worker Agent keeps for the
 	// server, when it keeps one.
 	Microsoft *MicrosoftSignIn `json:"microsoft,omitempty"`
+	// Group is the connectors that sign in with the same Microsoft app, which
+	// the connectors list shows as one: one switch and one sign-in.
+	Group *ConnectorGroup `json:"group,omitempty"`
 
 	// oauthScope is the entry's oauth.scope: the permission to sign in for.
 	oauthScope string
 }
 
-// MicrosoftSignIn is the account a Microsoft sign-in is for, and why its last
-// refresh was refused, if it was.
+// MicrosoftSignIn is the account a Microsoft sign-in is for, why the connector
+// can't use it, if it can't, and how many connectors the sign-in covers, for
+// the sign-out confirmation.
 type MicrosoftSignIn struct {
+	Account string `json:"account,omitempty"`
+	Failed  string `json:"failed,omitempty"`
+	Shared  int    `json:"shared,omitempty"`
+}
+
+// ConnectorGroup is the connectors that sign in with one Microsoft app, and the
+// app's sign-in: its account, or why it can't be used. A connector of the group
+// that isn't in the sign-in yet joins it when it's turned on.
+type ConnectorGroup struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
 	Account string `json:"account,omitempty"`
 	Failed  string `json:"failed,omitempty"`
 }
 
+// microsoftGroupLabel names a group of Microsoft connectors in the list.
+const microsoftGroupLabel = "Microsoft 365"
+
 func (sv serverView) withMicrosoft() serverView {
-	if account, failed, ok := entra.Status(sv.Name); ok {
-		sv.Microsoft = &MicrosoftSignIn{Account: account, Failed: failed}
+	if st, ok := entra.Status(sv.Name); ok {
+		sv.Microsoft = &MicrosoftSignIn{Account: st.Account, Failed: st.Failed, Shared: st.Shared}
+	}
+	if app, ok := MicrosoftApp(sv.Name); ok {
+		g := &ConnectorGroup{ID: strings.ToLower(app.ClientID + "_" + app.Tenant), Label: microsoftGroupLabel}
+		if st, ok := entra.AppStatus(app); ok {
+			g.Account, g.Failed = st.Account, st.Failed
+		}
+		sv.Group = g
 	}
 	return sv
 }
@@ -260,6 +285,9 @@ func listServers() ([]serverView, error) {
 			}
 			sv := entryToView(name, v)
 			sv.Owned = IsOwned(name)
+			if sv.Owned {
+				sv = withOwnedText(sv)
+			}
 			out = append(out, sv)
 			continue
 		}

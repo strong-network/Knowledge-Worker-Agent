@@ -103,7 +103,8 @@ func TestNothingButTheGuestRoutesExists(t *testing.T) {
 		"/", "/index.html", "/sw.js", "/manifest.webmanifest",
 		"/api/sessions", "/api/history?session_id=" + e.shared,
 		"/api/files/view?path=/etc/passwd", "/api/browse?path=/",
-		"/api/mcp/servers", "/api/providers", "/api/share/platform",
+		"/api/mcp/servers", "/api/providers", "/api/share/platform", "/api/analytics",
+		"/api/folders", "/api/sessions/activity", "/api/mcp/servers/m365-mail/access", "/api/mcp/access", "/api/mcp/enabled",
 		"/api/sessions/" + e.shared + "/events", "/api/sessions/" + e.shared + "/share",
 		"/assets/../index.html", "/assets/", "/assets/nope.js",
 	} {
@@ -112,7 +113,7 @@ func TestNothingButTheGuestRoutesExists(t *testing.T) {
 			t.Errorf("GET %s = %d, want it absent", p, code)
 		}
 	}
-	for _, p := range []string{"/api/chat", "/api/sessions/new", "/api/mcp/servers", "/api/voice/dictations", "/guest/api/sessions/" + e.shared + "/answer"} {
+	for _, p := range []string{"/api/chat", "/api/sessions/new", "/api/mcp/servers", "/api/voice/dictations", "/api/folders", "/guest/api/sessions/" + e.shared + "/answer"} {
 		if code, _, _ := e.do("POST", p, "{}", sameOrigin); code != 404 && code != 405 {
 			t.Errorf("POST %s = %d, want it absent", p, code)
 		}

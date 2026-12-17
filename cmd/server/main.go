@@ -23,8 +23,11 @@ import (
 	"time"
 
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/agents"
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/analytics"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/chat"
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/chatfolders"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/config"
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/connectoraccess"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/daynotes"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/db"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/defaults"
@@ -40,9 +43,11 @@ import (
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/materializer"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/mcp"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/mcpauth"
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/memory"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/migration"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/obsidianinstaller"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/office"
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/oidc"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/onboarding"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/opencodeauth"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/opencodeinstaller"
@@ -50,6 +55,7 @@ import (
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/projects"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/providers"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/recall"
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/reminders"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/savedprompts"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/scheduledtasks"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/sessions"
@@ -63,6 +69,7 @@ import (
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/workdirs"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/workspaceapps"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/workspaceheartbeat"
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/workspaceupdate"
 )
 
 //go:embed html
@@ -176,6 +183,11 @@ func main() {
 	defer db.Close()
 	// A chat's folder stays while another chat works in it, as a side chat does.
 	workdirs.InUse = db.FolderInUse
+	// A chat's turns carry the user's date and time, the reminders due today
+	// and notes about the user, a little at a time.
+	chat.TurnContext = memory.TurnContext
+	sessions.ForgetMemory = memory.ForgetChat
+	diagnostics.CollectAssistant = assistantCounts
 	// Earlier versions of text files: taken around each turn and on each save,
 	// and gone with the file or the chat's folder.
 	if err := versions.Init(layout.FileVersions(config.DBPath)); err != nil {
@@ -196,6 +208,8 @@ func main() {
 	stopHeartbeat := workspaceheartbeat.Start(context.Background(), chat.HasActiveTasks)
 	defer stopHeartbeat()
 
+	analytics.SetVersion(version)
+	workspaceupdate.Start(version)
 	diagnostics.Configure(diagnostics.Sources{
 		Version:       version,
 		BuildTime:     buildTime,
@@ -432,6 +446,31 @@ func bootstrap() {
 	// must exist before any opencode process loads the config referencing it.
 	materializer.SetMCPKeyFile(mcp.EnsureKeyFile)
 	mcp.SetConfigChangeHook(chat.ReloadServerAgents)
+	// One Microsoft sign-in covers every connector of its app, including those
+	// turned on later.
+	entra.Peers = mcpauth.MicrosoftPeers
+	mcp.SetEnabledHook(mcpauth.ConnectorToggled)
+	// Connectors' Access settings: in opencode's configuration, and on the
+	// calls they refuse.
+	connectoraccess.Setup()
+	// After the connectors' rules: memory's tools are hidden while it's off.
+	memory.Setup()
+	chat.AccessHint = connectoraccess.Hint
+	// What a call Microsoft refused means, for the user and for the model:
+	// opencode reports it as an unrelated sign-in error.
+	chat.MicrosoftRefusal = mcpauth.RefusedCall
+	opencodev2.Instructions = mcpauth.ModelInstructions
+	// Providers that sign in with OpenID Connect reach opencode through a proxy
+	// each, from whichever document starts opencode's server first.
+	opencodev2.RewriteProviders = oidc.Rewrite
+	providers.SetOIDC(oidc.Status, oidc.SignOut)
+	oidc.OnChange = func(id string, signedIn bool) {
+		providers.Forget(id)
+		refreshOpencodeModels()
+		if signedIn {
+			go providers.Probe(context.Background(), id)
+		}
+	}
 	matRes, matErr := runMaterializer()
 
 	// A provider with regional endpoints needs one chosen before any opencode
@@ -445,6 +484,10 @@ func bootstrap() {
 	// opencode's turn events.
 	telemetry.Version = version
 	providers.ApplyTelemetry()
+
+	// Their proxies run, and opencode holds their keys, before it lists models.
+	oidc.Apply()
+	oidc.StartRefresher()
 
 	// Model providers: the provider registry reads what the materializer just wrote, so
 	// it is initialised here — after materialization, before model discovery.
@@ -530,6 +573,9 @@ func bootstrap() {
 	// so it only runs while the workspace is up; its first pass catches up
 	// occurrences missed while the workspace was off.
 	scheduledtasks.StartScheduler()
+	// Reminders come due each minute; old notes expire.
+	reminders.Start()
+	memory.Start()
 
 	// Start the server every opencode command goes to, so the first turn waits
 	// neither for it nor for its connectors.
@@ -633,6 +679,7 @@ func refreshCentralConfig(step func(string)) error {
 	step("Updating model providers and models")
 	providers.ApplyEndpoints(context.Background())
 	providers.ApplyTelemetry()
+	oidc.Apply()
 	refreshOpencodeModels()
 	providers.ProbeAllInBackground()
 	step("Updating connectors")
@@ -769,7 +816,11 @@ func refreshOpencodeModels() {
 		fmt.Fprintf(os.Stderr, "  · OpenCode models (%s): %d in %s\n",
 			provider, len(list), fetchTook.Round(time.Millisecond))
 		anyOK = true
+		keep := providers.ModelFilter(provider)
 		for _, m := range list {
+			if keep != nil && !keep(m) {
+				continue
+			}
 			if !seen[m] {
 				seen[m] = true
 				merged = append(merged, m)
@@ -911,6 +962,9 @@ func initProviderRegistry() {
 	// composer chips and to arm the right model. Serve what was already
 	// resolved here rather than having the frontend re-derive it.
 	providers.SetResolvedPresets(config.PresetModels)
+	// And the server's own default, which prefers the first signed-in provider:
+	// with two signed in, the browser alone would pick another provider's model.
+	providers.SetServerDefault(config.DefaultModel)
 	// A newly-stored key makes that provider's models runnable immediately;
 	// without this the picker stays empty until the next refresh tick.
 	providers.SetKeyChangeHook(refreshOpencodeModels)
@@ -997,6 +1051,9 @@ func registerRoutes(mux *http.ServeMux) {
 
 	// Core API
 	mux.HandleFunc("GET /api/version", handleVersion)
+	// Usage analytics: whether the main page loads Pendo. The guest listener
+	// has no such route.
+	mux.HandleFunc("GET /api/analytics", analytics.Handle)
 	mux.HandleFunc("GET /api/diagnostics", diagnostics.HandleReport)
 	mux.HandleFunc("GET /api/diagnostics/disk", diagnostics.HandleDisk)
 	mux.HandleFunc("GET /api/diagnostics/log", diagnostics.HandleLog)
@@ -1009,6 +1066,8 @@ func registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/skills", handleSkills)
 	registerAgentBuilderRoutes(mux)
 	(&scheduledtasks.Handlers{}).RegisterRoutes(mux)
+	reminders.RegisterRoutes(mux)
+	memory.RegisterRoutes(mux)
 	mux.HandleFunc("GET /api/model-stats", handleModelStats)
 	mux.HandleFunc("POST /api/chat", requireOpencodeReady(sessions.HandleChat))
 	mux.HandleFunc("GET /api/sessions/{session_id}/stream", sessions.HandleAttachStream)
@@ -1031,7 +1090,10 @@ func registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/share/audience", sharing.HandlePutAudience)
 	mux.HandleFunc("GET /api/share/activity", sharing.HandleActivity)
 	mux.HandleFunc("GET /api/share/platform", workspaceapps.HandlePlatformCheck)
+	mux.HandleFunc("GET /api/workspace/update", workspaceupdate.HandleStatus)
+	mux.HandleFunc("POST /api/workspace/update/dismiss", workspaceupdate.HandleDismiss)
 	mux.HandleFunc("GET /api/sessions/active", sessions.HandleActiveStreams)
+	mux.HandleFunc("GET /api/sessions/activity", sessions.HandleActivity)
 	mux.HandleFunc("GET /api/history", sessions.HandleHistory)
 	mux.HandleFunc("GET /api/search", sessions.HandleSearch)
 	mux.HandleFunc("GET /api/sessions", sessions.HandleSessions)
@@ -1051,6 +1113,11 @@ func registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/sessions/{session_id}/queue/{id}", sessions.HandleQueueDelete)
 	mux.HandleFunc("POST /api/sessions/{session_id}/pin", sessions.HandlePinSession)
 	mux.HandleFunc("POST /api/sessions/{session_id}/favorite", sessions.HandleFavoriteSession)
+	mux.HandleFunc("PUT /api/sessions/{session_id}/folder", chatfolders.HandleMove)
+	mux.HandleFunc("GET /api/folders", chatfolders.HandleList)
+	mux.HandleFunc("POST /api/folders", chatfolders.HandleCreate)
+	mux.HandleFunc("PATCH /api/folders/{id}", chatfolders.HandleUpdate)
+	mux.HandleFunc("DELETE /api/folders/{id}", chatfolders.HandleDelete)
 	mux.HandleFunc("GET /api/sessions/{session_id}/draft", sessions.HandleGetSessionDraft)
 	mux.HandleFunc("PUT /api/sessions/{session_id}/draft", sessions.HandleSetSessionDraft)
 	mux.HandleFunc("GET /api/sessions/{session_id}/mcp", sessions.HandleGetSessionMcp)
@@ -1141,6 +1208,10 @@ func registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/providers/probe", providers.HandleRefreshReachability)
 	mux.HandleFunc("POST /api/providers/{id}/probe", providers.HandleProbe)
 	mux.HandleFunc("POST /api/providers/{id}/signout", providers.HandleSignOut)
+	// The sign-in of providers that use OpenID Connect.
+	mux.HandleFunc("POST /api/providers/{id}/signin", oidc.HandleSignInStart)
+	mux.HandleFunc("POST /api/providers/{id}/signin/complete", oidc.HandleSignInComplete)
+	mux.HandleFunc("POST /api/providers/{id}/signin/cancel", oidc.HandleSignInCancel)
 	mux.HandleFunc("POST /api/providers/{id}/endpoint", providers.HandleSetEndpoint)
 	mux.HandleFunc("POST /api/providers/{id}/key", providers.HandleSetKey)
 	mux.HandleFunc("DELETE /api/providers/{id}/key", providers.HandleRemoveKey)
@@ -1208,6 +1279,10 @@ func registerRoutes(mux *http.ServeMux) {
 	// MCP OAuth sign-in/out (drives `opencode mcp auth|logout <name>`).
 	mux.HandleFunc("GET /api/mcp/servers/{name}/status", mcpauth.HandleStatus)
 	mux.HandleFunc("POST /api/mcp/servers/{name}/auth/start", mcpauth.HandleAuthStart)
+	mux.HandleFunc("PUT /api/mcp/enabled", mcp.HandleSetEnabledMany)
+	mux.HandleFunc("GET /api/mcp/access", connectoraccess.HandleSummary)
+	mux.HandleFunc("GET /api/mcp/servers/{name}/access", connectoraccess.HandleGet)
+	mux.HandleFunc("PUT /api/mcp/servers/{name}/access", connectoraccess.HandlePut)
 	mux.HandleFunc("GET /api/mcp/servers/{name}/auth/info", mcpauth.HandleAuthInfo)
 	mux.HandleFunc("POST /api/mcp/servers/{name}/auth/cancel", mcpauth.HandleAuthCancel)
 	mux.HandleFunc("POST /api/mcp/servers/{name}/auth/callback", mcpauth.HandleAuthCallback)

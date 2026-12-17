@@ -121,13 +121,14 @@ async function removeChat(id: string, e: Event) {
   e.stopPropagation()
   if (!ui.activeProjectId) return
   const session = sessionsStore.sessions.find(s => s.id === id)
-  const { ok, deleteNotes } = confirmChatDelete(
+  const { ok, deleteNotes, forgetMemory } = await confirmChatDelete(
+    id,
     session,
     'Delete this chat? The shared project workspace and its files are not affected — only the conversation is removed.',
   )
   if (!ok) return
   try {
-    await sessionsStore.deleteSession(id, deleteNotes)
+    await sessionsStore.deleteSession(id, deleteNotes, forgetMemory)
     await Promise.all([projectsStore.loadProjectChats(ui.activeProjectId), projectsStore.refreshProject(ui.activeProjectId)])
   } catch (e) { console.error(e) }
 }

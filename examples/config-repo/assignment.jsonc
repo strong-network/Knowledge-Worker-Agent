@@ -14,7 +14,8 @@
       "mcp.acme-docs.v1":       { "path": "artifacts/mcp/acme-docs.json" }
     },
     "provider": {
-      "provider.onprem.v1": { "path": "artifacts/provider/onprem.json" }
+      "provider.onprem.v1": { "path": "artifacts/provider/onprem.json" },
+      "provider.gateway.v1": { "path": "artifacts/provider/gateway.json" }
     },
     "agents": {
       "agent.writer.v1": { "path": "artifacts/agents/writer.md" }
@@ -47,6 +48,11 @@
       "proj_onprem": {
         "provider": ["provider.onprem.v1"],
         "agents":   ["agent.writer.v1"],
+        "context":  ["context.style.v1"]
+      },
+      // Uses an AI gateway that each user signs in to, also fictional.
+      "proj_gateway": {
+        "provider": ["provider.gateway.v1"],
         "context":  ["context.style.v1"]
       }
     }

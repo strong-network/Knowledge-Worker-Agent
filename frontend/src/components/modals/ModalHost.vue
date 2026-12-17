@@ -30,6 +30,7 @@ import ShareModal from './ShareModal.vue'
 import ArtifactShareModal from './ArtifactShareModal.vue'
 import SetupGuideModal from './SetupGuideModal.vue'
 import WhatsNewModal from './WhatsNewModal.vue'
+import MemoryModal from './MemoryModal.vue'
 
 const ui = useUiStore()
 
@@ -92,5 +93,6 @@ function closeOnOverlay(e: MouseEvent) {
     <ArtifactShareModal v-if="ui.activeModal === 'artifact-share'" />
     <SetupGuideModal v-if="ui.activeModal === 'setup-guide'" />
     <WhatsNewModal v-if="ui.activeModal === 'whats-new'" />
+    <MemoryModal v-if="ui.activeModal === 'memory'" />
   </div>
 </template>

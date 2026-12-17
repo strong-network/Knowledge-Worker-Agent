@@ -1,0 +1,55 @@
+{
+  // Anthropic's models through an organization's AI gateway that users sign in
+  // to with OpenID Connect. The addresses are fictional: point them at real
+  // ones before assigning this.
+  "$schema": "https://opencode.ai/config.json",
+  // opencode 2.x's provider schema. Don't declare the same provider in
+  // "provider" too: an artifact that does is ignored.
+  "providers": {
+    // Not "anthropic": that is the built-in provider, which this one would
+    // replace. "canonical" says which API and models it serves.
+    "gateway": {
+      "canonical": "anthropic",
+      "name": "Acme AI gateway",
+      "settings": {
+        // Knowledge Worker Agent points opencode at a local proxy that adds
+        // the user's sign-in to each request, and sends it on to this address.
+        "baseURL": "https://ai-gateway.example.com/v1",
+        "cache": { "ttl": "1h" }
+      },
+      // Sent with every request: a gateway's routing headers, never a secret.
+      "headers": { "x-gateway-route": "team" },
+      // The models offered: only these. Limits and prices come from opencode's
+      // catalogue for the canonical provider.
+      "models": {
+        "claude-opus-5-5": {},
+        "claude-sonnet-5-5": {},
+        "claude-haiku-5-5": {}
+      }
+    }
+  },
+  "kwa": {
+    "description": "Claude through Acme's AI gateway, with your Acme account.",
+    "auth": {
+      // "oidc": each user signs in to the identity provider in Accounts &
+      // connections, and Knowledge Worker Agent keeps the sign-in renewed.
+      "type": "oidc",
+      "issuer": "https://login.example.com",
+      // A public client: PKCE, no client secret.
+      "clientId": "kwa-example-client",
+      // The client's registered loopback address. The user's browser lands
+      // there after signing in, and they paste that address back.
+      "redirectUri": "http://localhost:8400/callback",
+      "scopes": ["openid", "offline_access"],
+      // The token the gateway takes as its Bearer credential: "access_token"
+      // (the default) or "id_token".
+      "bearer": "access_token",
+      "label": "Acme AI gateway"
+    },
+    "presets": {
+      "default": "gateway/claude-sonnet-5-5",
+      "thinking": "gateway/claude-opus-5-5",
+      "small": "gateway/claude-haiku-5-5"
+    }
+  }
+}

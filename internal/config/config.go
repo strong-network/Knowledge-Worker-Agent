@@ -83,7 +83,14 @@ func SetDefaultModelForProvider(models []string, preferredProvider string) {
 // pickDefaultModelForProvider chooses the default, preferring models whose id is
 // prefixed with preferredProvider. If that provider contributed no models (or
 // preferredProvider is blank) it falls back to picking from the full list.
+//
+// A nominated Default wins over the preferred provider, even when another
+// provider nominates it: the composer offers the nomination as Default, so a
+// chat with no model of its own must run it too.
 func pickDefaultModelForProvider(models []string, preferredProvider string) string {
+	if m := nominatedDefault(models); m != "" {
+		return m
+	}
 	if strings.TrimSpace(preferredProvider) != "" {
 		if scoped := modelsForProvider(models, preferredProvider); len(scoped) > 0 {
 			if m := pickDefaultModel(scoped); m != "" {
@@ -223,6 +230,23 @@ func ResolveModel(model string) string {
 	return m
 }
 
+// nominatedDefault returns the nominated Default as models spells it, or ""
+// when nothing is nominated or models doesn't hold it. Checking the discovered
+// list means a nomination naming a model that isn't there falls through to the
+// heuristic rather than pinning a dead id.
+func nominatedDefault(models []string) string {
+	nominated := PresetModel(PresetDefault)
+	if nominated == "" {
+		return ""
+	}
+	for _, m := range models {
+		if m = strings.TrimSpace(m); strings.EqualFold(m, nominated) {
+			return m
+		}
+	}
+	return ""
+}
+
 // pickDefaultModel chooses the default model from a discovered list.
 //
 // A provider artifact's nomination wins when it names a model that is actually
@@ -240,15 +264,9 @@ func pickDefaultModel(models []string) string {
 	if len(cleaned) == 0 {
 		return ""
 	}
-	// 0) An admin-nominated Default, when the workspace has one. Checked
-	// against the discovered list so a nomination naming a model that is not
-	// there falls through to the heuristic rather than pinning a dead id.
-	if nominated := PresetModel(PresetDefault); nominated != "" {
-		for _, m := range cleaned {
-			if strings.EqualFold(m, nominated) {
-				return m
-			}
-		}
+	// 0) An admin-nominated Default, when the workspace has one.
+	if m := nominatedDefault(cleaned); m != "" {
+		return m
 	}
 	// 1) Default preset: a pinned, vetted Claude Sonnet. The pins are tried in
 	// order so a newly-published, higher-versioned Sonnet is not auto-selected
@@ -772,7 +790,7 @@ func DisplayInstruction() string {
 	return "[System — chat display]\n" +
 		"Your replies are shown in a web chat, not a terminal, and Markdown is rendered. " +
 		"A ```mermaid code block is drawn as a diagram, a ```svg block holding one <svg> element is drawn as an image, " +
-		"and ![alt](path) shows an image file from this chat's folder: give the path relative to the folder. " +
+		"and ![alt](path) shows an image file from this chat's folder, or a player for a video or audio file: give the path relative to the folder. " +
 		"Use a diagram or chart when it explains something better than prose; don't add one for its own sake. " +
 		"If one of your skills draws diagrams or charts as images, use it for one worth keeping, such as an architecture " +
 		"or process diagram, a data chart or an infographic: make it a standalone PNG (a GIF if it moves) in the chat's folder " +
@@ -822,7 +840,7 @@ func ProjectInstructionsBlock(instructions string) string {
 	}
 	return "[System — project instructions]\n" +
 		"This chat belongs to a project with the following standing instructions. " +
-		"Follow them in addition to (not instead of) any global guidance:\n" +
+		"Follow them in addition to (not instead of) any global guidance, and over any notes about the user:\n" +
 		instructions + "\n\n"
 }
 
@@ -931,11 +949,18 @@ func PromptWithSessionPreamble(prompt string, cfg SessionConfig, forced ...Force
 // by guestName; "" means the owner wrote it. A guest's prompt must
 // not carry the owner's identity line, or the model answers them as the owner.
 func PromptWithSessionPreambleAs(prompt string, cfg SessionConfig, guestName string, forced ...ForcedSkill) string {
+	return PromptWithContext(prompt, cfg, guestName, "", forced...)
+}
+
+// PromptWithContext is PromptWithSessionPreambleAs with turnContext, what
+// this turn carries besides the preamble (the date and reminders, notes about
+// the user), placed before the project's instructions, which win over it.
+func PromptWithContext(prompt string, cfg SessionConfig, guestName, turnContext string, forced ...ForcedSkill) string {
 	identity := SystemContext()
 	if guestName != "" {
 		identity = GuestContext(guestName)
 	}
-	preamble := identity + WorkspaceInstruction(cfg.Workdir) + FolderConventionInstruction(cfg.Workdir) + PlanningInstruction() + DisplayInstruction() + CodeModeInstruction() + QuestionsInstruction(cfg) + ProjectInstructionsBlock(cfg.ProjectInstructions)
+	preamble := identity + WorkspaceInstruction(cfg.Workdir) + FolderConventionInstruction(cfg.Workdir) + PlanningInstruction() + DisplayInstruction() + CodeModeInstruction() + QuestionsInstruction(cfg) + turnContext + ProjectInstructionsBlock(cfg.ProjectInstructions)
 	for _, skill := range forced {
 		preamble += ForcedSkillInstruction(skill)
 	}

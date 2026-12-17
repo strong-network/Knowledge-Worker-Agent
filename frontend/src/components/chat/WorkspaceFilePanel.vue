@@ -17,6 +17,7 @@ import { ownerFileApi, type FileSharing } from '../../api/files'
 import { canShareFile, markerFor } from '../../utils/artifacts'
 import FileBrowser from './FileBrowser.vue'
 import { useDocWindow } from '../../composables/useDocWindow'
+import { documentType, track } from '../../analytics'
 
 const ui = useUiStore()
 const sessionsStore = useSessionsStore()
@@ -67,8 +68,12 @@ watch(workspace, (w) => { if (w) void artifacts.load() }, { immediate: true })
 const docWindow = useDocWindow()
 function openElsewhere(path: string): boolean {
   if (!docWindow.isOpen.value) return false
-  docWindow.openDocument(path)
+  popOut(path)
   return true
+}
+function popOut(path: string) {
+  track('document_opened', { file_type: documentType(path), popped_out: true })
+  docWindow.openDocument(path)
 }
 
 // Embedded (project-view) panels are never collapsed — they are the primary
@@ -217,10 +222,11 @@ onBeforeUnmount(() => {
     :sharing="sharing"
     :class="{ 'mobile-open': ui.mobileFilesOpen }"
     @open-change="onOpenChange"
+    @opened="track('document_opened', { file_type: documentType($event), popped_out: false })"
     @listed="detectContent"
     @refreshed="docWindow.notifyRefresh()"
     @changes="onChanges"
-    @pop-out="docWindow.openDocument($event)"
+    @pop-out="popOut($event)"
   />
 </template>
 

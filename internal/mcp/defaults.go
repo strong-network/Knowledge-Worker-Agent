@@ -77,6 +77,8 @@ type DefaultServer struct {
 	// Description says in one sentence what the server gives the user, as an
 	// artifact's kwa.description does.
 	Description string
+	// Label is the name the Connectors list shows, for an owned server.
+	Label string
 }
 
 // AtlassianDefault is the Atlassian Rovo MCP server (formerly "Atlassian Remote

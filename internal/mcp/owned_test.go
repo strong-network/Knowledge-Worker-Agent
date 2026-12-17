@@ -17,6 +17,7 @@ func withOwnedReset(t *testing.T) {
 	t.Cleanup(func() {
 		ownedMu.Lock()
 		owned = map[string]bool{}
+		ownedText = map[string]DefaultServer{}
 		ownedMu.Unlock()
 	})
 }
@@ -119,6 +120,18 @@ func TestOnlyOwnedServersAreMarked(t *testing.T) {
 	EnsureOwnedServer(nil, recallAt("/bin/kwa", "8765"))
 	if findServer(t, "mine").Owned {
 		t.Error("a server the user added is marked owned")
+	}
+}
+
+// An owned server shows in the list under the name and text it registers with.
+func TestOwnedServerShowsItsLabel(t *testing.T) {
+	withOwnedReset(t)
+	withGlobalConfig(t, `{"mcp":{}}`)
+	s := recallAt("/bin/kwa", "8765")
+	s.Label, s.Description = "Memory and past chats", "Your past chats and notes."
+	EnsureOwnedServer(nil, s)
+	if got := findServer(t, "recall"); got.Label != "Memory and past chats" || got.Description != "Your past chats and notes." {
+		t.Errorf("recall in the list: %q, %q", got.Label, got.Description)
 	}
 }
 

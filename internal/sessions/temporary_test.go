@@ -71,11 +71,12 @@ func setTemporary(t *testing.T, sid string, on bool) (int, temporaryView, string
 	return code, v, out
 }
 
-// idleFor puts the chat's last activity that long ago.
+// idleFor puts the chat's last activity, and when it was made temporary, that
+// long ago.
 func idleFor(t *testing.T, sid string, d time.Duration) {
 	t.Helper()
 	at := time.Now().Add(-d).UTC().Format("2006-01-02 15:04:05")
-	if _, err := db.DB.Exec(`UPDATE sessions SET activity_at = ? WHERE id = ?`, at, sid); err != nil {
+	if _, err := db.DB.Exec(`UPDATE sessions SET activity_at = ?, temporary_since = MIN(temporary_since, ?) WHERE id = ?`, at, at, sid); err != nil {
 		t.Fatal(err)
 	}
 }

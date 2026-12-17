@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/analytics"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/config"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/db"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/defaults"
@@ -56,6 +57,8 @@ type Report struct {
 	Providers   Providers   `json:"providers"`
 	Connectors  Connectors  `json:"connectors"`
 	Telemetry   Telemetry   `json:"telemetry"`
+	Analytics   Analytics   `json:"analytics"`
+	Assistant   Assistant   `json:"assistant"`
 	Settings    []Setting   `json:"settings"`
 	OldSettings []string    `json:"old_settings"`
 	Paths       []PathEntry `json:"paths"`
@@ -145,6 +148,18 @@ type ProviderItem struct {
 	Note          string `json:"note,omitempty"`
 	CheckedAt     string `json:"checked_at,omitempty"`
 	Models        int    `json:"models"`
+	// AuthNote says why the provider can't be used yet, when it says more
+	// than Authenticated.
+	AuthNote string `json:"auth_note,omitempty"`
+	// SignIn is an OpenID Connect provider's sign-in: never a token.
+	SignIn *SignIn `json:"sign_in,omitempty"`
+}
+
+type SignIn struct {
+	Account     string `json:"account,omitempty"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	RefreshedAt string `json:"refreshed_at,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 type Connectors struct {
@@ -180,6 +195,63 @@ type TelemetryProblem struct {
 	Error    string `json:"error"`
 }
 
+// Analytics is whether the main page loads Pendo, for which account, or why
+// not. The visitor's IDs are left out: they identify the workspace.
+type Analytics struct {
+	Enabled bool   `json:"enabled"`
+	Reason  string `json:"reason,omitempty"`
+	Account string `json:"account,omitempty"`
+	Host    string `json:"host,omitempty"`
+}
+
+// Assistant is memory and reminders, in counts: never a note, a reminder or
+// a chat.
+type Assistant struct {
+	// Memory is on, off (the user's switch) or off_admin (KWA_MEMORY).
+	Memory string `json:"memory"`
+	// Notes kept, by where they came from, and changes waiting for the user.
+	NotesAdded    int `json:"notes_added"`
+	NotesAsked    int `json:"notes_asked"`
+	NotesLearned  int `json:"notes_learned"`
+	NotesProposed int `json:"notes_proposed"`
+	// Changes memory made on its own that Undo can still take back.
+	Changes int `json:"changes"`
+	// Chats the background reading couldn't read lately, and why the last
+	// couldn't.
+	ReadFailing int    `json:"read_failing"`
+	ReadError   string `json:"read_error,omitempty"`
+	Reminders   int    `json:"reminders"`
+	// Outlook is the setting ("" before the first answer), and whether the
+	// calendar is there to use.
+	Outlook          string `json:"outlook"`
+	OutlookConnected bool   `json:"outlook_connected"`
+	OutlookFailing   int    `json:"outlook_failing"`
+	// Profile is the user's Microsoft profile: in_use, off, not_connected or
+	// not_read, with why the last read failed.
+	Profile      string `json:"profile"`
+	ProfileError string `json:"profile_error,omitempty"`
+}
+
+// CollectAssistant fills Assistant; the server sets it, since memory and
+// reminders use this package.
+var CollectAssistant = func() Assistant { return Assistant{} }
+
+func collectAssistant() Assistant {
+	a := CollectAssistant()
+	a.ReadError = Redact(a.ReadError)
+	a.ProfileError = Redact(a.ProfileError)
+	return a
+}
+
+func collectAnalytics() Analytics {
+	c := analytics.Current()
+	a := Analytics{Enabled: c.Enabled, Reason: c.Reason, Host: c.Host}
+	if c.Account != nil {
+		a.Account = c.Account.ID
+	}
+	return a
+}
+
 type Setting struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
@@ -204,6 +276,8 @@ func Collect() Report {
 		Providers:   collectProviders(),
 		Connectors:  collectConnectors(),
 		Telemetry:   collectTelemetry(),
+		Analytics:   collectAnalytics(),
+		Assistant:   collectAssistant(),
 		Settings:    collectSettings(),
 		OldSettings: env.OldInUse(),
 	}
@@ -397,7 +471,7 @@ func collectProviders() Providers {
 				n++
 			}
 		}
-		p.Items = append(p.Items, ProviderItem{
+		item := ProviderItem{
 			ID:            pr.ID,
 			Label:         pr.Label,
 			Authenticated: pr.Authenticated,
@@ -405,7 +479,12 @@ func collectProviders() Providers {
 			Note:          Redact(pr.ReachabilityNote),
 			CheckedAt:     pr.ReachabilityCheckedAt,
 			Models:        n,
-		})
+			AuthNote:      Redact(pr.AuthNote),
+		}
+		if s := pr.SignIn; s != nil {
+			item.SignIn = &SignIn{Account: s.Account, ExpiresAt: s.ExpiresAt, RefreshedAt: s.RefreshedAt, Error: Redact(s.Error)}
+		}
+		p.Items = append(p.Items, item)
 	}
 	return p
 }

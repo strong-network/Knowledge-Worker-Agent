@@ -149,5 +149,77 @@ func toolDefs() []any {
 				"required": []string{"session_id"},
 			},
 		},
+		// The reminder tools are short: opencode shows a server's cheapest
+		// tools first, and the first-turn block names the calls anyway.
+		map[string]any{
+			"name": "reminder_add",
+			"description": "Add a reminder the user asked for. Times are the user's local times. Without remind_at, " +
+				"it reminds at 9:00 the day before a due date, or an hour before a due time. Tell the user the time it returns.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"text":      map[string]any{"type": "string", "description": "What to remind them of."},
+					"due":       map[string]any{"type": "string", "description": "When the thing is due: YYYY-MM-DD or YYYY-MM-DDTHH:MM."},
+					"remind_at": map[string]any{"type": "string", "description": "When to remind: YYYY-MM-DDTHH:MM."},
+					"repeat":    map[string]any{"type": "string", "enum": []string{"daily", "weekdays", "weekly"}},
+				},
+				"required": []string{"text"},
+			},
+		},
+		map[string]any{
+			"name":        "reminder_list",
+			"description": "List the user's open reminders, with their ids.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		map[string]any{
+			"name": "memory_remember",
+			"description": "Keep a note about the user, when they ask you to remember something or state a lasting preference. " +
+				"One sentence. scope: about for what holds in every chat (the default), topic for how they want one kind of work done, " +
+				"which comes up only when a message matches its triggers. internal: true for what shouldn't leave the company, " +
+				"such as a roadmap or a commitment to a customer. replaces: the id of a note it corrects.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"text":     map[string]any{"type": "string"},
+					"kind":     map[string]any{"type": "string", "enum": []string{"preference", "fact", "decision", "activity"}},
+					"triggers": map[string]any{"type": "string", "description": "3 to 5 specific words or short phrases the user would write when it's relevant, comma-separated."},
+					"scope":    map[string]any{"type": "string", "enum": []string{"about", "topic"}},
+					"internal": map[string]any{"type": "boolean"},
+					"replaces": map[string]any{"type": "string"},
+				},
+				"required": []string{"text", "kind"},
+			},
+		},
+		map[string]any{
+			"name":        "memory_search",
+			"description": "Search the notes kept about the user: preferences, facts, decisions, activities.",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"query": map[string]any{"type": "string"}},
+				"required":   []string{"query"},
+			},
+		},
+		map[string]any{
+			"name":        "memory_forget",
+			"description": "Forget a note the user asks you to forget, by its id, such as m12.",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"id": map[string]any{"type": "string"}},
+				"required":   []string{"id"},
+			},
+		},
+		map[string]any{
+			"name":        "reminder_update",
+			"description": "Mark a reminder done, move it to remind_at (YYYY-MM-DDTHH:MM, local), or cancel it.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":        map[string]any{"type": "string"},
+					"action":    map[string]any{"type": "string", "enum": []string{"done", "move", "cancel"}},
+					"remind_at": map[string]any{"type": "string"},
+				},
+				"required": []string{"id", "action"},
+			},
+		},
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -82,6 +83,7 @@ func probeErrorFrom(out []byte) string {
 				Name    string `json:"name"`
 				Type    string `json:"type"`
 				Message string `json:"message"`
+				Status  int    `json:"status"`
 				Data    struct {
 					Message string `json:"message"`
 				} `json:"data"`
@@ -96,7 +98,7 @@ func probeErrorFrom(out []byte) string {
 		}
 		if evt.Error != nil {
 			if msg := firstNonEmpty(evt.Error.Data.Message, evt.Error.Message, evt.Error.Name, evt.Error.Type); msg != "" {
-				return msg
+				return withAdvice(evt.Error.Status, msg)
 			}
 		}
 		if evt.Name != "" && strings.Contains(strings.ToLower(evt.Name), "error") {
@@ -104,6 +106,21 @@ func probeErrorFrom(out []byte) string {
 		}
 	}
 	return ""
+}
+
+// withAdvice adds what to do to a provider's refusal, for the statuses whose
+// own message rarely says it.
+func withAdvice(status int, msg string) string {
+	switch status {
+	case http.StatusPreconditionFailed:
+		return "The provider doesn't serve this model: " + msg
+	case http.StatusTooManyRequests:
+		return "A usage limit was reached; try again later, or ask your administrator: " + msg
+	case 446:
+		// Not a standard status: AI gateways answer it when a policy blocks the request.
+		return "A policy of your organization's AI gateway blocked the request; ask your administrator: " + msg
+	}
+	return msg
 }
 
 func firstNonEmpty(vals ...string) string {

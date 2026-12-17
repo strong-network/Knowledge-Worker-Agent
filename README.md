@@ -13,6 +13,12 @@ It ships as a single Go binary with a Vue 3 frontend embedded, and drives the op
 > can build on SecurSpaces. Citrix doesn't provide support for it. Review it before you use it
 > with your own data.
 
+> **Usage analytics are on by default.** The browser sends Citrix's Pendo account which features
+> are used, with no names, email addresses, messages, titles or file names. This includes builds
+> from this source. Set `KWA_PENDO=off` to turn it off completely. See
+> [Usage data](https://docs.citrix.com/en-us/securspaces/knowledge-worker-agent/reference/usage-data.html)
+> for everything that's sent.
+
 ## Documentation
 
 The product documentation is on docs.citrix.com:
@@ -25,6 +31,7 @@ The product documentation is on docs.citrix.com:
 | Use it day to day | [Use Knowledge Worker Agent](https://docs.citrix.com/en-us/securspaces/knowledge-worker-agent/use/) |
 | Set it up for a team, including central configuration | [Administer Knowledge Worker Agent](https://docs.citrix.com/en-us/securspaces/knowledge-worker-agent/administer/) |
 | Look up environment variables, slash commands, and storage locations | [Reference](https://docs.citrix.com/en-us/securspaces/knowledge-worker-agent/reference/) |
+| See what usage data it sends, and turn it off | [Usage data](https://docs.citrix.com/en-us/securspaces/knowledge-worker-agent/reference/usage-data.html) |
 | Understand the security model | [How Knowledge Worker Agent works](https://docs.citrix.com/en-us/securspaces/knowledge-worker-agent/about/how-knowledge-worker-agent-works.html) |
 
 This README covers building and changing the code. This repository doesn't accept contributions;
@@ -75,11 +82,11 @@ docker pull ghcr.io/strong-network/knowledge-worker-agent:latest
 docker pull strongnetwork/knowledge-worker-agent:latest
 
 # A specific version
-docker pull ghcr.io/strong-network/knowledge-worker-agent:2.2.0
-docker pull strongnetwork/knowledge-worker-agent:2.2.0
+docker pull ghcr.io/strong-network/knowledge-worker-agent:2.4.1
+docker pull strongnetwork/knowledge-worker-agent:2.4.1
 ```
 
-The latest version is **2.2.0**. Every published image is tagged with its version, taken from the
+The latest version is **2.4.1**. Every published image is tagged with its version, taken from the
 [`VERSION`](VERSION) file, and `latest` moves to the most recently published one. Pin the version
 tag for anything repeatable, and the digest where you need the exact image. Images are
 `linux/amd64`.
@@ -236,6 +243,9 @@ it anywhere else:
 - **Git never prompts for credentials** (`GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=true`), so missing
   credentials show as errors instead of hanging the server.
 - **Credentials** are stored by opencode, in its database.
+- **Usage analytics** load Pendo's script into the main page, where it has the page's access to
+  the API. Pendo is told to collect no content and runs nothing authored in Pendo. `KWA_PENDO=off`
+  keeps the script out entirely.
 
 For the full security model, see
 [How Knowledge Worker Agent works](https://docs.citrix.com/en-us/securspaces/knowledge-worker-agent/about/how-knowledge-worker-agent-works.html).

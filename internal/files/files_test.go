@@ -405,6 +405,28 @@ func TestHandleFileRawSandboxesAllButPDF(t *testing.T) {
 	}
 }
 
+// The file panel and replies play video and audio straight from this route,
+// and seeking asks for a range: it must get just that range back.
+func TestHandleFileRawServesRanges(t *testing.T) {
+	fp := filepath.Join(t.TempDir(), "clip.mp4")
+	os.WriteFile(fp, []byte("0123456789"), 0o644)
+
+	req := httptest.NewRequest("GET", "/api/files/raw?path="+fp, nil)
+	req.Header.Set("Range", "bytes=2-5")
+	w := httptest.NewRecorder()
+	HandleFileRaw(w, req)
+
+	if w.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206, got %d", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "video/mp4" {
+		t.Errorf("expected video/mp4, got %q", ct)
+	}
+	if w.Body.String() != "2345" {
+		t.Errorf("expected the range, got %q", w.Body.String())
+	}
+}
+
 func TestHandleFileRawRejectsDir(t *testing.T) {
 	dir := t.TempDir()
 	req := httptest.NewRequest("GET", "/api/files/raw?path="+dir, nil)

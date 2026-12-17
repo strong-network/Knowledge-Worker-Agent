@@ -15,6 +15,8 @@ import { formatDisplayPath } from '../../utils/paths'
 import { confirmStopSharing } from '../../utils/confirmDelete'
 import { PASTE_LINK_HINT } from '../../utils/shareLinks'
 import MemberPicker from './MemberPicker.vue'
+import { track } from '../../analytics'
+import { useMemoryStore } from '../../stores/memory'
 
 // Sharing one chat. The audience belongs to the Workspace App, so it
 // covers every shared chat; the modal says so rather than implying a per-chat
@@ -96,6 +98,7 @@ async function start() {
     st.value = await startShare(sid.value)
     syncRow()
     share.start()
+    track('chat_shared', {})
     announce('Sharing started. Copy the link to send it.')
   } catch (e) {
     error.value = message(e)
@@ -218,9 +221,15 @@ watch(presentCount, (now, before) => {
   if (now > before) announce(now === 1 ? 'Someone joined this chat.' : `${now} people are here now.`)
 })
 
+// Notes and reminders already in this chat's context stay there: coworkers
+// could ask the agent about them.
+const memory = useMemoryStore()
+const usedNotes = computed(() => memory.used[sid.value] || 0)
+
 onMounted(() => {
   void load()
   void loadAudience()
+  if (sid.value) void memory.loadChat(sid.value)
 })
 </script>
 
@@ -336,6 +345,10 @@ onMounted(() => {
           </div>
         </section>
 
+        <div v-if="usedNotes" class="share-notice">
+          This chat used {{ usedNotes }} {{ usedNotes === 1 ? 'note or reminder' : 'notes and reminders' }} from your memory.
+          People you share it with can ask the agent about {{ usedNotes === 1 ? 'it' : 'them' }}.
+        </div>
         <div class="share-notice">
           Anyone who can open your shared chats can send messages to this chat. The
           assistant runs in <strong>your</strong> workspace, with <strong>your</strong>
@@ -449,6 +462,7 @@ onMounted(() => {
   background: var(--surface2);
 }
 .share-notice strong { color: var(--text); }
+.share-notice + .share-notice { margin-top: 8px; }
 
 .share-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 16px;

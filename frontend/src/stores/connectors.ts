@@ -12,10 +12,10 @@
 import { defineStore } from 'pinia'
 import { computed, nextTick, ref } from 'vue'
 import {
-  listMcpServers, addMcpServer, updateMcpServer, removeMcpServer, setMcpServerEnabled,
+  listMcpServers, addMcpServer, updateMcpServer, removeMcpServer, setMcpServerEnabled, setMcpServersEnabled,
   logoutMcpServer, fetchAllMcpStatus, fetchGitHubPatStatus,
-  saveMcpServerKey, removeMcpServerKey,
-  type McpServer, type McpAddRequest, type GitHubPatStatus,
+  saveMcpServerKey, removeMcpServerKey, fetchAccessSummary,
+  type McpServer, type McpAddRequest, type GitHubPatStatus, type AccessPreset,
 } from '../api'
 import {
   deriveStatus, displayName, groupOf, isGithub, matchesQuery, statusLabel,
@@ -30,12 +30,46 @@ export interface DecoratedConnector {
   group: ConnectorGroup
 }
 
+// Connectors that sign in with the same Microsoft app, listed as one entry:
+// one switch, one sign-in and one Access setting for all of them.
+export interface ConnectorGroupEntry {
+  id: string
+  label: string
+  members: DecoratedConnector[]
+  // The app's sign-in, which a member turned on joins.
+  account?: string
+  failed?: string
+  status: ConnectorStatus
+  group: ConnectorGroup
+}
+
+export type ConnectorEntry = DecoratedConnector | ConnectorGroupEntry
+
+export function isGroupEntry(e: ConnectorEntry): e is ConnectorGroupEntry {
+  return 'members' in e
+}
+
+// The group's status, from its members that are on. A member Microsoft
+// refused alone (its API isn't approved) doesn't ask for a sign-in, since
+// signing in again wouldn't help; it says why on its own line.
+function groupStatus(members: DecoratedConnector[], failed?: string): ConnectorStatus {
+  const on = members.filter(m => m.server.enabled === true)
+  if (!on.length) return 'off'
+  if (on.some(m => m.status === 'connecting')) return 'connecting'
+  const refusedAlone = (m: DecoratedConnector) => !failed && !!m.server.microsoft?.failed
+  if (on.some(m => m.status === 'needs-signin' && !refusedAlone(m))) return 'needs-signin'
+  if (on.some(m => m.status === 'on')) return 'on'
+  return 'needs-signin'
+}
+
 function key(name: string): string {
   return name.trim().toLowerCase()
 }
 
 export const useConnectorsStore = defineStore('connectors', () => {
   const servers = ref<McpServer[]>([])
+  // Each connector's Access setting, by lower-cased name, for those that have one.
+  const access = ref<Record<string, { preset: AccessPreset; max?: string }>>({})
   // Lowercased server name → opencode reports it as authenticated.
   const authed = ref<Record<string, boolean>>({})
   const githubToken = ref<GitHubPatStatus | null>(null)
@@ -56,6 +90,13 @@ export const useConnectorsStore = defineStore('connectors', () => {
   // amber in the list — this only hides the prompt, it does not pretend the
   // problem is solved.
   const dismissed = ref<Record<string, boolean>>({})
+  // Connectors joining a Microsoft sign-in they share, by lower-cased name.
+  // Turning one on returns before it has joined, and until then it needs no
+  // sign-in of its own.
+  const connecting = ref<Record<string, boolean>>({})
+  // Groups whose services are listed, by group ID, kept here because a group's
+  // row moves between sections as it's turned on and off.
+  const expanded = ref<Record<string, boolean>>({})
 
   // Whether the stored GitHub token can actually do repository work. The row's
   // status is deliberately capability-based rather than "is a token present":
@@ -73,23 +114,56 @@ export const useConnectorsStore = defineStore('connectors', () => {
       const authenticated = isGithub(s)
         ? githubReady.value
         : authed.value[key(s.name)] === true
-      const status = deriveStatus(s, { authenticated, githubReady: githubReady.value })
+      const status = deriveStatus(s, {
+        authenticated, githubReady: githubReady.value, connecting: connecting.value[key(s.name)] === true,
+      })
       return { server: s, status, group: groupOf(status) }
     }),
   )
 
+  // The list's entries: each connector, except that two or more signing in
+  // with the same Microsoft app are one entry, where the first of them is.
+  const entries = computed<ConnectorEntry[]>(() => {
+    const byGroup = new Map<string, DecoratedConnector[]>()
+    for (const d of decorated.value) {
+      const id = d.server.group?.id
+      if (id) byGroup.set(id, [...(byGroup.get(id) ?? []), d])
+    }
+    const out: ConnectorEntry[] = []
+    const placed = new Set<string>()
+    for (const d of decorated.value) {
+      const g = d.server.group
+      const members = g ? byGroup.get(g.id) ?? [] : []
+      if (!g || members.length < 2) {
+        out.push(d)
+        continue
+      }
+      if (placed.has(g.id)) continue
+      placed.add(g.id)
+      const status = groupStatus(members, g.failed)
+      out.push({
+        id: g.id, label: g.label, members, account: g.account, failed: g.failed,
+        status, group: groupOf(status),
+      })
+    }
+    return out
+  })
+
   // Counts describe the whole set, not the current search — they are the rail's
   // way of telling you what is there, including what your query is hiding.
   const counts = computed(() => {
-    const c = { all: decorated.value.length, on: 0, attention: 0, off: 0 }
-    for (const d of decorated.value) c[d.group]++
+    const c = { all: entries.value.length, on: 0, attention: 0, off: 0 }
+    for (const e of entries.value) c[e.group]++
     return c
   })
 
   const visible = computed(() =>
-    decorated.value.filter(d =>
-      (filter.value === 'all' || d.group === filter.value)
-      && matchesQuery(d.server, query.value)),
+    entries.value.filter(e =>
+      (filter.value === 'all' || e.group === filter.value)
+      && (isGroupEntry(e)
+        ? e.label.toLowerCase().includes(query.value.trim().toLowerCase())
+          || e.members.some(m => matchesQuery(m.server, query.value))
+        : matchesQuery(e.server, query.value))),
   )
 
   const groups = computed(() => {
@@ -150,8 +224,9 @@ export const useConnectorsStore = defineStore('connectors', () => {
       servers.value = await listMcpServers()
       loaded.value = true
       const statuses = loadStatuses()
+      const settings = loadAccess()
       if (servers.value.some(isGithub)) await loadGithubToken()
-      await statuses
+      await Promise.all([statuses, settings])
     } catch (e: any) {
       error.value = e.message || String(e)
     } finally {
@@ -159,10 +234,53 @@ export const useConnectorsStore = defineStore('connectors', () => {
     }
   }
 
+  // A row without its Access setting still works, so a failure costs only the label.
+  async function loadAccess() {
+    try {
+      const all = await fetchAccessSummary()
+      access.value = Object.fromEntries(Object.entries(all).map(([n, v]) => [key(n), v]))
+    } catch {
+      /* the labels wait for the next load */
+    }
+  }
+
+  function accessOf(name: string) {
+    return access.value[key(name)]
+  }
+
   async function ensureLoaded() {
     if (!loaded.value) await load()
     else void load()
   }
+
+  // settle waits for connectors turned on to join the Microsoft sign-in they
+  // share, which happens behind the switch, then for opencode to connect them.
+  // Until each has, or Microsoft says why it can't, it shows as connecting.
+  async function settle(names: string[]) {
+    for (const n of names) connecting.value[key(n)] = true
+    const deadline = Date.now() + 20_000
+    try {
+      while (Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 1500))
+        try {
+          servers.value = await listMcpServers()
+        } catch { /* the next round tries again */ }
+        await loadStatuses({ fresh: true })
+        let pending = 0
+        for (const n of names) {
+          const s = servers.value.find(x => key(x.name) === key(n))
+          if (s?.enabled === true && authed.value[key(n)] !== true && !s.microsoft?.failed) pending++
+          else delete connecting.value[key(n)]
+        }
+        if (!pending) break
+      }
+    } finally {
+      for (const n of names) delete connecting.value[key(n)]
+    }
+  }
+
+  // Whether connectors of this Microsoft app join a sign-in when turned on.
+  const joinsSignIn = (g?: { account?: string; failed?: string }) => !!g?.account && !g.failed
 
   // Enabling a server is what exposes its tools to the assistant. The switch is
   // optimistic: it flips immediately so the contextual bar can appear in the
@@ -173,8 +291,17 @@ export const useConnectorsStore = defineStore('connectors', () => {
     setRowError(s.name, '')
     s.enabled = next
     if (next) delete dismissed.value[s.name]
+    // A Microsoft connector turned off leaves its sign-in, and its token leaves
+    // opencode; one turned on joins the sign-in, from the moment it's asked to.
+    if (!next && s.group) authed.value[key(s.name)] = false
+    const joins = next && joinsSignIn(s.group)
+    if (joins) connecting.value[key(s.name)] = true
     try {
       await setMcpServerEnabled(s.name, next)
+      if (joins) {
+        void settle([s.name]).then(() => announce(`${displayName(s)} turned on.`))
+        return
+      }
       // A freshly enabled server is one opencode will now connect, so its auth
       // status can change. Re-read it rather than guessing.
       void loadStatuses().then(() => {
@@ -189,9 +316,45 @@ export const useConnectorsStore = defineStore('connectors', () => {
       })
     } catch (e: any) {
       s.enabled = !next
+      delete connecting.value[key(s.name)]
       const message = e.message || String(e)
       setRowError(s.name, message)
       announce(`${displayName(s)} could not be turned ${next ? 'on' : 'off'}. ${message}`)
+    } finally {
+      busyEnable.value = ''
+    }
+  }
+
+  // The group's switch turns every member on or off, with one change to
+  // opencode. With the app signed in, the members join that sign-in; without,
+  // the group asks for one sign-in that covers them all.
+  async function toggleGroup(g: ConnectorGroupEntry) {
+    const next = g.status === 'off'
+    const members = g.members.map(m => m.server)
+    const was = members.map(m => m.enabled)
+    busyEnable.value = g.id
+    setRowError(g.id, '')
+    for (const m of members) {
+      m.enabled = next
+      if (!next) authed.value[key(m.name)] = false
+    }
+    if (next) delete dismissed.value[g.id]
+    const joins = next && joinsSignIn(g)
+    if (joins) for (const m of members) connecting.value[key(m.name)] = true
+    try {
+      await setMcpServersEnabled(members.map(m => m.name), next)
+      if (joins) {
+        await settle(members.map(m => m.name))
+      } else {
+        await loadStatuses({ fresh: true })
+      }
+      announce(next ? `${g.label} turned on.` : `${g.label} turned off.`)
+    } catch (e: any) {
+      members.forEach((m, i) => { m.enabled = was[i] })
+      for (const m of members) delete connecting.value[key(m.name)]
+      const message = e.message || String(e)
+      setRowError(g.id, message)
+      announce(`${g.label} could not be turned ${next ? 'on' : 'off'}. ${message}`)
     } finally {
       busyEnable.value = ''
     }
@@ -223,7 +386,14 @@ export const useConnectorsStore = defineStore('connectors', () => {
   }
 
   async function signOut(name: string) {
-    if (!confirm(`Sign out of "${name}"? It will also be turned off, so you'll need to enable it and authorize again to use it.`)) return
+    // A Microsoft sign-in is shared by every connector of its app.
+    const server = servers.value.find(x => x.name === name)
+    const shared = server?.microsoft?.shared ?? 0
+    const groupLabel = server?.group?.label || 'Microsoft'
+    const question = shared > 1
+      ? `Sign out of ${groupLabel}?\n\nYou'll be signed out of all ${shared} connectors that use this Microsoft sign-in, and they'll be turned off. The agent can't use them until you sign in again.`
+      : `Sign out of "${name}"? It will also be turned off, so you'll need to enable it and authorize again to use it.`
+    if (!confirm(question)) return
     busyAuth.value = name
     setRowError(name, '')
     try {
@@ -233,8 +403,14 @@ export const useConnectorsStore = defineStore('connectors', () => {
       // toggle doesn't briefly lie about the state.
       const s = servers.value.find(x => x.name === name)
       if (s) s.enabled = false
-      ;(window as any).showToast?.(`Signed out of ${name}`)
-      announce(`Signed out of ${name}. It has been turned off.`)
+      if (shared > 1) {
+        ;(window as any).showToast?.(`Signed out of ${shared} Microsoft connectors`)
+        announce(`Signed out of ${shared} Microsoft connectors. They have been turned off.`)
+        void load()
+      } else {
+        ;(window as any).showToast?.(`Signed out of ${name}`)
+        announce(`Signed out of ${name}. It has been turned off.`)
+      }
     } catch (e: any) {
       const message = e.message || String(e)
       setRowError(name, message)
@@ -281,10 +457,10 @@ export const useConnectorsStore = defineStore('connectors', () => {
   }
 
   return {
-    servers, authed, githubToken, loaded, loading, error,
+    servers, authed, access, githubToken, loaded, loading, error,
     query, filter, busyEnable, busyAuth, rowError, dismissed, announcement,
-    githubReady, decorated, counts, visible, groups, hasProvisioned,
-    load, ensureLoaded, loadStatuses, toggle, signOut, remove, add, update, setRowError, announce,
+    githubReady, decorated, entries, counts, visible, groups, hasProvisioned, connecting, expanded,
+    load, ensureLoaded, loadStatuses, loadAccess, accessOf, toggle, toggleGroup, settle, signOut, remove, add, update, setRowError, announce,
     saveKey, removeKey,
   }
 })

@@ -14,6 +14,7 @@ import {
   type AgentListItem, type AgentDraft, type AgentCapability,
   type PermissionAction, type AgentFieldError, type ImportPreview,
 } from '../../api'
+import { track } from '../../analytics'
 
 // Agent Builder. A list of the user's own agents, a three-tab editor
 // (Simple / Advanced / Permissions), and an import preview. The backend owns
@@ -236,7 +237,10 @@ async function save() {
   const payload = buildPayload()
   try {
     if (editingId.value) await updateBuilderAgent(editingId.value, payload)
-    else await createBuilderAgent(payload)
+    else {
+      await createBuilderAgent(payload)
+      track('agent_created', {})
+    }
     ;(window as any).showToast?.(editingId.value ? 'Agent updated' : 'Agent created')
     backToList()
   } catch (e: any) {
@@ -387,6 +391,7 @@ async function adoptImport() {
     await commitImportAgent(
       importFilename.value, importContent.value, importName.value || undefined,
     )
+    track('agent_created', {})
     ;(window as any).showToast?.('Agent imported')
     view.value = 'list'
     importPreview.value = null

@@ -83,6 +83,26 @@ const pinWarning = (r: DiagnosticsReport) => (r.opencode.matches_pin ? '' : `⚠
 const signedIn = (authenticated: boolean) => (authenticated ? 'signed in' : 'not signed in')
 const connectorsSummary = (k: DiagnosticsReport['connectors']) =>
   `${k.total} configured, ${k.on} on, ${k.connected} connected${k.assigned ? `; ${k.assigned} assigned by the central configuration` : ''}.`
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+const OUTLOOK_SETTING = { '': 'Ask each time', ask: 'Ask each time', always: 'Always', never: 'Never' } as const
+/** Memory and reminders, in counts: each line, and whether it's a warning. */
+function assistantLines(a: NonNullable<DiagnosticsReport['assistant']>): { text: string; warn?: boolean }[] {
+  const memory = { on: 'On', off: 'Off (the user turned it off)', off_admin: 'Off for this workspace (KWA_MEMORY)' }[a.memory]
+  const lines: { text: string; warn?: boolean }[] = [
+    { text: `Memory: ${memory}. ${a.notes_added} added by the user, ${a.notes_asked} asked for, ${a.notes_learned} learned; ` +
+      `${plural(a.notes_proposed, 'proposal')} waiting; ${plural(a.changes, 'automatic change')} in the last 30 days.` },
+  ]
+  if (a.read_failing) {
+    lines.push({ text: `Couldn't read ${plural(a.read_failing, 'chat')} in the background${a.read_error ? `: ${a.read_error}` : ''}`, warn: true })
+  }
+  lines.push({ text: `Reminders: ${a.reminders} open. Outlook: ${a.outlook_connected ? `${OUTLOOK_SETTING[a.outlook]}, connected` : 'not connected'}.` })
+  if (a.outlook_failing) lines.push({ text: `${plural(a.outlook_failing, 'reminder')} couldn't reach Outlook.`, warn: true })
+  if (a.profile && a.profile !== 'not_connected') {
+    const profile = { in_use: 'in use', off: 'off (the user left it out)', not_read: "couldn't be read" }[a.profile]
+    lines.push({ text: `Microsoft profile: ${profile}${a.profile_error ? `: ${a.profile_error}` : ''}.`, warn: a.profile === 'not_read' })
+  }
+  return lines
+}
 const diskSummary = (d: DiagnosticsDisk) => `${fmtBytes(d.free_bytes)} free of ${fmtBytes(d.total_bytes)}`
 const diskSize = (it: DiagnosticsDisk['items'][number]) => `${it.partial ? 'at least ' : ''}${fmtBytes(it.bytes)}`
 const oldNameNote = (from: string) => `(read from the old name ${from})`
@@ -113,6 +133,17 @@ function reachLabel(r: string, note?: string): string {
   return 'not checked yet'
 }
 
+/** An OpenID Connect provider's sign-in, or why a provider can't be used; '' when neither applies. */
+function signInLine(p: DiagnosticsReport['providers']['items'][number]): string {
+  const s = p.sign_in
+  if (!s) return p.auth_note || ''
+  const parts = [s.account ? `Account ${s.account}` : 'Account unknown']
+  if (s.expires_at) parts.push(`token valid until ${fmtTime(s.expires_at)}`)
+  if (s.refreshed_at) parts.push(`last renewed ${fmtTime(s.refreshed_at)}`)
+  const line = parts.join(', ') + '.'
+  return s.error ? `${line} ${s.error}` : line
+}
+
 // ── Usage reporting ──
 function collectorLine(c: DiagnosticsCollector): string {
   const sent = ['usage', ...c.content].join(', ')
@@ -123,10 +154,17 @@ const collectorFailure = (c: DiagnosticsCollector) =>
   c.last_error && c.last_attempt ? `Last attempt, ${fmtTime(c.last_attempt)}, failed: ${c.last_error}` : ''
 const hasTelemetry = (r: DiagnosticsReport) => r.telemetry.collectors.length > 0 || r.telemetry.problems.length > 0
 
+// ── Usage analytics ──
+function analyticsLine(r: DiagnosticsReport): string {
+  const a = r.analytics
+  if (!a) return ''
+  return a.enabled ? `Pendo: on, account ${a.account}, from ${a.host}` : `Pendo: off, ${a.reason}`
+}
+
 // What Default and Thinking resolve to, computed the way the composer does, so
 // this shows what a chat actually gets.
 const presetRows = computed(() => (['default', 'thinking'] as const).map((preset) => {
-  const model = resolvePreset(preset, sessions.models, providersStore.presets)
+  const model = resolvePreset(preset, sessions.models, providersStore.presets, providersStore.serverDefault)
   const nominated = providersStore.presets?.[preset]
   return {
     label: preset === 'default' ? 'Default' : 'Thinking',
@@ -248,6 +286,7 @@ function reportText(r: DiagnosticsReport, problems: string[]): string {
   text(`${modeLabel.value}. ${r.providers.model_count} models available.`)
   for (const p of r.providers.items) {
     bullet(`${p.label || p.id}: ${signedIn(p.authenticated)}, ${reachLabel(p.reachability, p.note)}, ${p.models} models`)
+    if (signInLine(p)) subBullet(signInLine(p))
     for (const row of presetsFor(p.id)) subBullet(`${row.label}: ${shortModelName(row.model)} (${row.source})`)
   }
   for (const row of unplacedPresets.value) bullet(`${row.label}: ${row.model}${row.source ? ` (${row.source})` : ''}`)
@@ -255,6 +294,10 @@ function reportText(r: DiagnosticsReport, problems: string[]): string {
   text(connectorsSummary(r.connectors))
   if (r.connectors.not_connected.length) text(`On but not connected: ${r.connectors.not_connected.join(', ')}`)
   if (!r.connectors.status_known) text(STATUS_UNCHECKED)
+  if (r.assistant) {
+    section('Memory and reminders')
+    for (const l of assistantLines(r.assistant)) text(l.text)
+  }
   if (hasTelemetry(r)) {
     section('Usage reporting')
     for (const c of r.telemetry.collectors) {
@@ -262,6 +305,10 @@ function reportText(r: DiagnosticsReport, problems: string[]): string {
       if (collectorFailure(c)) subBullet(collectorFailure(c))
     }
     for (const p of r.telemetry.problems) bullet(`${p.provider}: off, ${p.error}`)
+  }
+  if (analyticsLine(r)) {
+    section('Usage analytics')
+    text(analyticsLine(r))
   }
   section('Disk')
   if (disk.value) {
@@ -455,6 +502,7 @@ function refreshAll() {
               <span :class="p.authenticated ? 'diag-good' : 'diag-muted'">{{ signedIn(p.authenticated) }}</span>,
               <span :class="{ 'diag-bad': p.reachability === 'unreachable' }">{{ reachLabel(p.reachability, p.note) }}</span>,
               {{ p.models }} models
+              <div v-if="signInLine(p)" class="diag-muted">{{ signInLine(p) }}</div>
               <ul v-if="presetsFor(p.id).length" class="diag-sublist">
                 <li v-for="row in presetsFor(p.id)" :key="row.label">
                   {{ row.label }}: {{ shortModelName(row.model) }} <span class="diag-muted">({{ row.source }})</span>
@@ -476,6 +524,11 @@ function refreshAll() {
           <p v-if="!report.connectors.status_known" class="diag-line diag-muted">{{ STATUS_UNCHECKED }}</p>
         </section>
 
+        <section v-if="report.assistant">
+          <h3>Memory and reminders</h3>
+          <p v-for="l in assistantLines(report.assistant)" :key="l.text" class="diag-line" :class="{ 'diag-warn': l.warn }">{{ l.text }}</p>
+        </section>
+
         <section v-if="hasTelemetry(report)">
           <h3>Usage reporting</h3>
           <ul class="diag-list">
@@ -487,6 +540,11 @@ function refreshAll() {
               {{ p.provider }}: off, {{ p.error }}
             </li>
           </ul>
+        </section>
+
+        <section v-if="analyticsLine(report)">
+          <h3>Usage analytics</h3>
+          <p class="diag-line">{{ analyticsLine(report) }}</p>
         </section>
 
         <section>

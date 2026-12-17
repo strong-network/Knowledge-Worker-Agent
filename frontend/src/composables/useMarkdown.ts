@@ -48,6 +48,39 @@ marked.setOptions({
   gfm: true,
 })
 
+// Raw HTML in Markdown renders only for the tags people write in it; any other
+// tag shows as the text it is. Written as a placeholder, such as <Template>,
+// <name> or <source id>, a tag is otherwise a real element: <template> hides
+// everything after it, and so do <script>, <style>, <title> or <textarea> left
+// open, while an unknown one just vanishes.
+const HTML_TAGS = new Set([
+  'a', 'abbr', 'article', 'aside', 'b', 'bdi', 'bdo', 'blockquote', 'br', 'caption', 'cite', 'code', 'col',
+  'colgroup', 'dd', 'del', 'details', 'dfn', 'div', 'dl', 'dt', 'em', 'figcaption', 'figure', 'footer',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'i', 'img', 'ins', 'kbd', 'li', 'main', 'mark', 'nav',
+  'ol', 'p', 'pre', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'section', 'small', 'span', 'strong', 'sub',
+  'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'time', 'tr', 'u', 'ul', 'var', 'wbr',
+])
+const TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/g
+
+function knownTags(html: string): boolean {
+  for (const m of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(TAG)) {
+    if (!HTML_TAGS.has(m[2].toLowerCase())) return false
+  }
+  return true
+}
+
+marked.use({
+  renderer: {
+    html({ text, block }) {
+      if (knownTags(text)) return text
+      // Only the unknown tags become text; a block is Markdown again around them.
+      const escaped = text.replace(TAG, (m, slash: string, name: string) =>
+        HTML_TAGS.has(name.toLowerCase()) ? m : `&lt;${slash}${name}`)
+      return block ? (marked.parse(escaped) as string) : escaped
+    },
+  },
+})
+
 // Force every rendered link to open in a new tab. Runs after DOMPurify has
 // sanitized attributes so it also applies to links whose markup we didn't
 // author. rel="noopener noreferrer" prevents the opened tab from accessing

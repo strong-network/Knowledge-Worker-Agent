@@ -115,6 +115,28 @@ func TestHandleListServesResolvedPresets(t *testing.T) {
 	}
 }
 
+// TestHandleListServesServerDefault: with two providers signed in, only the
+// server knows which one's model a chat with no model runs, and the composer
+// names that model under Default.
+func TestHandleListServesServerDefault(t *testing.T) {
+	envtest.Clear(t, config.EnvCentralConfig)
+	withBuiltins(t, "github-copilot")
+	prev := serverDefaultFn
+	SetServerDefault(func() string { return "google-vertex/claude-sonnet-5@default" })
+	t.Cleanup(func() { SetServerDefault(prev) })
+
+	w := serve(http.MethodGet, "/api/providers", "")
+	var body struct {
+		DefaultModel string `json:"defaultModel"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.DefaultModel != "google-vertex/claude-sonnet-5@default" {
+		t.Errorf("defaultModel = %q", body.DefaultModel)
+	}
+}
+
 func TestHandleListPresetsAreNeverNull(t *testing.T) {
 	// The frontend indexes into this object. Encoding it as null rather than {}
 	// would make every preset lookup throw in built-in mode, which is the

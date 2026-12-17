@@ -234,6 +234,47 @@ func ListTaskRuns(taskID string) []TaskRun {
 	return out
 }
 
+// ListTaskRunsBetween returns every task's runs that started, or stood in for an
+// occurrence, in [from, to), oldest first. Never returns nil.
+func ListTaskRunsBetween(from, to time.Time) []TaskRun {
+	// A run starts at or after the occurrence it stands in for, so none of them
+	// started before from.
+	rows, err := DB.Query(`
+		SELECT id, task_id, session_id, trigger, status, error, opened, scheduled_for, created_at, updated_at
+		FROM task_runs WHERE julianday(created_at) >= julianday(?)
+		ORDER BY created_at, id
+	`, from.UTC().Format("2006-01-02 15:04:05"))
+	if err != nil {
+		return []TaskRun{}
+	}
+	defer rows.Close()
+
+	in := func(s string) bool {
+		t, ok := parseRunTime(s)
+		return ok && !t.Before(from) && t.Before(to)
+	}
+	out := []TaskRun{}
+	for rows.Next() {
+		r, err := scanTaskRun(rows)
+		if err != nil {
+			continue
+		}
+		if in(r.CreatedAt) || in(r.ScheduledFor) {
+			out = append(out, *r)
+		}
+	}
+	return out
+}
+
+// parseRunTime reads a run's times: RFC3339, or SQLite's UTC timestamps.
+func parseRunTime(s string) (time.Time, bool) {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	t, err := time.Parse("2006-01-02 15:04:05", s)
+	return t, err == nil
+}
+
 func scanTaskRun(row rowScanner) (*TaskRun, error) {
 	var r TaskRun
 	var opened int

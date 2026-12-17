@@ -75,9 +75,11 @@ func ensureRecallMCP() {
 		Command:   self,
 		// --url pins the child to the port this server actually bound, rather
 		// than letting it re-derive one from an environment it may not inherit.
-		Args:    []string{"mcp-recall", "--url", "http://127.0.0.1:" + strconv.Itoa(config.Port)},
-		Auth:    mcp.AuthLocal,
-		Enabled: true,
-		Help:    "Searches your own past chats in this workspace. Runs locally; nothing is sent anywhere.",
+		Args:        []string{"mcp-recall", "--url", "http://127.0.0.1:" + strconv.Itoa(config.Port)},
+		Auth:        mcp.AuthLocal,
+		Enabled:     true,
+		Label:       "Memory and past chats",
+		Description: "Your past chats, the notes the assistant keeps about you, and your reminders.",
+		Help:        "Searches your own past chats in this workspace, and keeps the notes and reminders you ask for. Runs locally; nothing is sent anywhere.",
 	})
 }

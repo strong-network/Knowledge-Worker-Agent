@@ -18,6 +18,7 @@ import { renderMarkdownChanges, highlightCode } from '../../composables/useMarkd
 import { drawVisuals, onReplyClick } from '../../utils/replyVisuals'
 import { parseCsv } from '../../utils/csv'
 import { triggerDownload } from '../../utils/download'
+import { mediaKind } from '../../utils/media'
 import { diffItems, lineChanges, splitLines } from '../../utils/linediff'
 import { changeMarks, changeMarksTheme, setChanges } from '../../utils/cmChanges'
 import ActionMenu, { type MenuEntry } from '../ActionMenu.vue'
@@ -52,10 +53,12 @@ const files = computed(() => props.api || ownerFileApi)
 const emit = defineEmits<{ (e: 'update:dirty', value: boolean): void }>()
 
 const dirty = ref(false)
-const viewMode = ref<'code' | 'markdown' | 'image' | 'pdf' | 'html' | 'csv' | 'office' | 'unsupported'>('code')
-const imageDataUrl = ref('')
+const viewMode = ref<'code' | 'markdown' | 'image' | 'pdf' | 'html' | 'csv' | 'office' | 'video' | 'audio' | 'unsupported'>('code')
+const imageUrl = ref('')
 const pdfUrl = ref('')
 const htmlUrl = ref('')
+// The file is over what the view routes read, so only its download is offered.
+const tooLarge = ref(false)
 const editorContainer = ref<HTMLElement | null>(null)
 const markdownPreviewEl = ref<HTMLElement | null>(null)
 const editorContent = ref('')
@@ -74,6 +77,10 @@ const isCsv = computed(() => ['csv', 'tsv'].includes(ext(props.name)))
 // LibreOffice. Only the owner's API offers it; a guest gets the download.
 const officeExts = ['pptx', 'ppt', 'docx', 'doc', 'xlsx', 'xls']
 const isOffice = (name: string) => !!files.value.officePreviewUrl && officeExts.includes(ext(name))
+// Images, video and audio show straight from disk, at any size. Text is read
+// through the view route, which stops at VIEW_LIMIT.
+const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif', 'tif', 'tiff']
+const VIEW_LIMIT = 2 << 20
 // These types open rendered and can be flipped to source, so the header button
 // is shared rather than duplicated per type.
 const hasPreview = computed(() => isMarkdown.value || isHtml.value || isCsv.value)
@@ -305,11 +312,67 @@ async function showHtml(path: string) {
   htmlUrl.value = previewUrl(path)
 }
 
-// The version of the file the PDF, HTML or image view shows. Those render what
-// was on disk when they opened, so reload() compares this with what is there
-// now. Taken before the content is fetched: a write in between then costs one
-// extra reload rather than a missed one.
+// The version of the file the PDF, HTML, image or media view shows. Those
+// render what was on disk when they opened, so reload() compares this with what
+// is there now. Taken before the content is fetched: a write in between then
+// costs one extra reload rather than a missed one.
 let shownVersion = ''
+
+// ── Video and audio ──
+// Played from disk by the browser's own player, which streams and seeks with
+// range requests. A file it can't play, or can't play yet, offers the download.
+const mediaUrl = ref('')
+const mediaEl = ref<HTMLMediaElement | null>(null)
+const mediaError = ref<'' | 'format' | 'network' | 'missing'>('')
+// Where to pick up once the file has changed under the player.
+let resumeAt = 0
+
+const mediaNoun = computed(() => (viewMode.value === 'video' ? 'video' : 'audio file'))
+const mediaProblem = computed(() => {
+  switch (mediaError.value) {
+    case 'network':
+      return { title: 'Playback stopped', sub: `The ${mediaNoun.value} stopped loading. Check your connection, then try again.` }
+    case 'missing':
+      return { title: 'File not found', sub: 'It may have been moved or deleted.' }
+    default:
+      return {
+        title: 'Playback failed',
+        sub: `Your browser can't play this ${mediaNoun.value}. If the agent is still writing it, it opens when it's done. ` +
+          'Otherwise, download it to play it in another app.',
+      }
+  }
+})
+
+function clearMedia() {
+  mediaUrl.value = ''
+  mediaError.value = ''
+  resumeAt = 0
+}
+
+// Points the player at the bytes on disk now; keepPlace resumes where it was.
+function playFromDisk(keepPlace: boolean) {
+  const el = mediaEl.value
+  resumeAt = keepPlace && el && !mediaError.value ? el.currentTime : 0
+  mediaError.value = ''
+  mediaUrl.value = previewUrl(props.path)
+}
+
+function onMediaLoaded() {
+  const el = mediaEl.value
+  if (el && resumeAt && resumeAt < el.duration) el.currentTime = resumeAt
+  resumeAt = 0
+}
+
+async function onMediaError(e: Event) {
+  const err = (e.target as HTMLMediaElement).error
+  if (!err || err.code === MediaError.MEDIA_ERR_ABORTED) return
+  if (err.code === MediaError.MEDIA_ERR_NETWORK) { mediaError.value = 'network'; return }
+  // The player reports a missing file as a format it can't play.
+  const url = mediaUrl.value
+  const { version } = await statOf(props.path)
+  if (mediaUrl.value !== url) return
+  mediaError.value = version ? 'format' : 'missing'
+}
 
 // ── Office preview ──
 // 'office' is the view while there is no PDF to show yet: converting, the
@@ -407,14 +470,21 @@ function pollInstall() {
   }, 1000)
 }
 
-async function versionOf(path: string): Promise<string> {
+// The file's version, as reload() compares it, and its size, from a HEAD
+// request: empty and 0 when that fails.
+async function statOf(path: string): Promise<{ version: string; size: number }> {
   try {
     const res = await fetch(files.value.rawUrl(path), { method: 'HEAD', cache: 'no-store' })
-    if (!res.ok) return ''
-    return `${res.headers.get('Last-Modified') ?? ''}|${res.headers.get('Content-Length') ?? ''}`
+    if (!res.ok) return { version: '', size: 0 }
+    const length = res.headers.get('Content-Length') ?? ''
+    return { version: `${res.headers.get('Last-Modified') ?? ''}|${length}`, size: Number(length) || 0 }
   } catch {
-    return ''
+    return { version: '', size: 0 }
   }
+}
+
+async function versionOf(path: string): Promise<string> {
+  return (await statOf(path)).version
 }
 
 // ── Loading ──
@@ -422,7 +492,9 @@ async function load() {
   const path = props.path
   const name = props.name
   teardownEditor()
-  imageDataUrl.value = ''
+  imageUrl.value = ''
+  clearMedia()
+  tooLarge.value = false
   pdfUrl.value = ''
   clearHtml()
   editorContent.value = ''
@@ -459,15 +531,33 @@ async function load() {
     pdfUrl.value = previewUrl(path)
     return
   }
-  try {
+  const media = mediaKind(name)
+  if (media || imageExts.includes(e)) {
+    viewMode.value = media ?? 'image'
     const version = await versionOf(path)
+    if (props.path !== path) return
+    shownVersion = version
+    if (media) mediaUrl.value = previewUrl(path)
+    else imageUrl.value = previewUrl(path)
+    return
+  }
+  try {
+    const { version, size } = await statOf(path)
+    if (props.path !== path) return
+    if (size > VIEW_LIMIT) {
+      shownVersion = version
+      tooLarge.value = true
+      viewMode.value = 'unsupported'
+      return
+    }
     const data = await files.value.view(path)
     // The host may have switched files while this was in flight.
     if (props.path !== path) return
     shownVersion = version
 
+    // An image the server knows by a type imageExts doesn't name.
     if (data.type === 'image') {
-      imageDataUrl.value = `data:${data.mime || guessMime(name)};base64,${data.content}`
+      imageUrl.value = previewUrl(path)
       viewMode.value = 'image'
       return
     }
@@ -508,18 +598,24 @@ watch(() => props.path, load, { immediate: true })
  * write wins over a stale buffer, but never over the user's own typing.
  * Called by the host after a turn writes files, and on its poll while one runs.
  *
- * Text views take the new content in place. The PDF, HTML and image views
- * render straight from disk, and reloading one throws away the reader's scroll
- * position, so they reload only when the file's version has actually moved:
+ * Text views take the new content in place. The PDF, HTML, image and media
+ * views render straight from disk, and reloading one throws away the reader's
+ * place, so they reload only when the file's version has actually moved:
  * the poll costs a HEAD request, and a long PDF stays readable while the agent
  * works on other files.
  */
 async function reload() {
   if (!props.path || dirty.value) return
   const path = props.path
-  if (viewMode.value === 'pdf' || viewMode.value === 'html' || viewMode.value === 'image') {
+  if (['pdf', 'html', 'image', 'video', 'audio'].includes(viewMode.value)) {
     const version = await versionOf(path)
     if (props.path !== path || dirty.value || !version || version === shownVersion) return
+    if (viewMode.value === 'video' || viewMode.value === 'audio') {
+      // The new bytes, paused where the reader was.
+      shownVersion = version
+      playFromDisk(true)
+      return
+    }
     if (viewMode.value === 'pdf' && isOffice(props.name)) {
       // Keeps the old PDF up until the new one is converted.
       shownVersion = version
@@ -564,15 +660,6 @@ async function reload() {
 async function reopen() {
   if (dirty.value && !confirm('Discard unsaved changes?')) return
   await load()
-}
-
-function guessMime(name: string): string {
-  const e = ext(name)
-  const map: Record<string, string> = {
-    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-    webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif',
-  }
-  return map[e] || 'application/octet-stream'
 }
 
 function langFor(name: string) {
@@ -740,7 +827,47 @@ defineExpose({ reload, reopen, save })
     <div class="fp-editor-body">
       <div v-show="viewMode === 'code'" ref="editorContainer" class="fp-cm"></div>
       <div v-if="viewMode === 'markdown'" ref="markdownPreviewEl" class="fp-md markdown-body" v-html="renderedMarkdown" @click="onReplyClick($event)"></div>
-      <div v-else-if="viewMode === 'image'" class="fp-image"><img :src="imageDataUrl" :alt="name" /></div>
+      <!-- Rendered only once there's a URL: an empty src is an error of its own. -->
+      <div v-else-if="viewMode === 'image'" class="fp-image">
+        <img v-if="imageUrl" :src="imageUrl" :alt="name" @error="viewMode = 'unsupported'" />
+      </div>
+      <div v-else-if="viewMode === 'video' || viewMode === 'audio'" class="fp-media">
+        <div v-if="mediaError" class="fp-unsupported" role="status">
+          <div class="fp-unsupported-icon">{{ viewMode === 'video' ? '🎬' : '🎵' }}</div>
+          <div class="fp-unsupported-title">{{ mediaProblem.title }}</div>
+          <div class="fp-unsupported-sub">{{ mediaProblem.sub }}</div>
+          <div class="fp-office-actions">
+            <button class="fp-btn save" @click="playFromDisk(false)">Try again</button>
+            <button v-if="mediaError !== 'missing'" class="fp-btn" @click="downloadOpen">Download file</button>
+          </div>
+        </div>
+        <!-- nodownload: the header's Download is the one way to save a file. -->
+        <video
+          v-else-if="viewMode === 'video' && mediaUrl"
+          :key="mediaUrl"
+          ref="mediaEl"
+          :src="mediaUrl"
+          :aria-label="name"
+          controls
+          controlslist="nodownload"
+          playsinline
+          preload="metadata"
+          @loadedmetadata="onMediaLoaded"
+          @error="onMediaError"
+        ></video>
+        <audio
+          v-else-if="viewMode === 'audio' && mediaUrl"
+          :key="mediaUrl"
+          ref="mediaEl"
+          :src="mediaUrl"
+          :aria-label="name"
+          controls
+          controlslist="nodownload"
+          preload="metadata"
+          @loadedmetadata="onMediaLoaded"
+          @error="onMediaError"
+        ></audio>
+      </div>
       <!--
         Deliberately not sandboxed: any sandbox attribute (even
         allow-scripts allow-same-origin) makes Chrome refuse to hand the
@@ -860,7 +987,8 @@ defineExpose({ reload, reopen, save })
       <div v-else-if="viewMode === 'unsupported'" class="fp-unsupported">
         <div class="fp-unsupported-icon">🗂️</div>
         <div class="fp-unsupported-title">Can't preview this file</div>
-        <div class="fp-unsupported-sub">Download it to open in the right app.</div>
+        <div v-if="tooLarge" class="fp-unsupported-sub">It's over 2 MB, the most a preview opens. Download it to open it in the right app.</div>
+        <div v-else class="fp-unsupported-sub">Download it to open in the right app.</div>
         <button class="fp-btn save" @click="downloadOpen">⬇ Download instead</button>
       </div>
     </div>
@@ -977,6 +1105,12 @@ defineExpose({ reload, reopen, save })
   background: repeating-conic-gradient(var(--surface2) 0 25%, var(--surface) 0 50%) 0 0/24px 24px;
 }
 .fp-image img { max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 4px 18px rgba(0,0,0,.25); border-radius: 4px; }
+.fp-media {
+  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+  padding: 14px; background: var(--surface2);
+}
+.fp-media video { max-width: 100%; max-height: 100%; background: #000; border-radius: 4px; box-shadow: 0 4px 18px rgba(0,0,0,.25); }
+.fp-media audio { width: min(100%, 520px); }
 .fp-pdf { flex: 1; width: 100%; border: none; background: var(--surface2); }
 /* White backing: pages assume a white canvas, and a dark panel behind a
    transparent body would make black body text unreadable. */

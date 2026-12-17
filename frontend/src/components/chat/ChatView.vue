@@ -13,6 +13,11 @@ import { ownerFileApi } from '../../api/files'
 import type { ChatFiles } from '../../utils/replyVisuals'
 import ChatHeader from './ChatHeader.vue'
 import MessageBubble from './MessageBubble.vue'
+import ReminderSetRow from './ReminderSetRow.vue'
+import MemoryNoteRow from './MemoryNoteRow.vue'
+import { useRemindersStore } from '../../stores/reminders'
+import { useMemoryStore, type ChatNote } from '../../stores/memory'
+import type { Reminder } from '../../api'
 import EmptyState from './EmptyState.vue'
 import NewChatGreeting from './NewChatGreeting.vue'
 import PromptInput from './PromptInput.vue'
@@ -36,6 +41,40 @@ const replyFiles = computed<ChatFiles | undefined>(() => {
 })
 
 const hasMessages = computed(() => sessionsStore.currentMessages.length > 0)
+
+// The reminders the agent added here, and the notes it kept or forgot, each
+// after the last message of the turn that did it.
+const reminders = useRemindersStore()
+const memory = useMemoryStore()
+watch(() => sessionsStore.currentSessionId, (id) => {
+  if (!id) return
+  void reminders.loadChat(id)
+  void memory.loadChat(id)
+}, { immediate: true })
+function lastOfTurn(turnId: string | undefined): number {
+  if (!turnId) return -1
+  const msgs = sessionsStore.currentMessages
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].turnId === turnId) return i
+  }
+  return -1
+}
+function byTurn<T>(list: T[], turnOf: (x: T) => string | undefined): Map<number, T[]> {
+  const rows = new Map<number, T[]>()
+  for (const x of list) {
+    const at = lastOfTurn(turnOf(x))
+    if (at >= 0) rows.set(at, [...(rows.get(at) || []), x])
+  }
+  return rows
+}
+const reminderRows = computed(() => {
+  const id = sessionsStore.currentSessionId
+  return byTurn<Reminder>(id ? reminders.byChat[id] || [] : [], r => r.turn_id)
+})
+const memoryRows = computed(() => {
+  const id = sessionsStore.currentSessionId
+  return byTurn<ChatNote>(id ? memory.byChat[id] || [] : [], n => n.turnId)
+})
 
 // Temporary chats: New chat offers to start one; a chat that is one says so.
 const isTemporary = computed(() => !!sessionsStore.currentSession?.temporary)
@@ -396,14 +435,14 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>Temporary chat. It isn't saved and is deleted after 24 hours of inactivity.</template>
           </p>
+          <template v-for="(msg, i) in sessionsStore.currentMessages" :key="i">
           <MessageBubble
-            v-for="(msg, i) in sessionsStore.currentMessages"
-            :key="i"
             :data-message-id="msg.id"
             :role="msg.role"
             :content="msg.content"
             :streaming="i === sessionsStore.currentMessages.length - 1 && chatStore.streaming && msg.role === 'assistant'"
             :step-count="i === sessionsStore.currentMessages.length - 1 && chatStore.streaming && msg.role === 'assistant' ? chatStore.stepCount : 0"
+            :background-jobs="i === sessionsStore.currentMessages.length - 1 && chatStore.streaming && msg.role === 'assistant' ? chatStore.backgroundJobs : undefined"
             :tool-calls="i === sessionsStore.currentMessages.length - 1 && chatStore.streaming && msg.role === 'assistant' ? chatStore.toolCalls : (msg.toolCalls || [])"
             :created-at="msg.createdAt"
             :usage="msg.usage"
@@ -413,6 +452,9 @@ onBeforeUnmount(() => {
             :typing="i === newestReply && typing"
             :files="replyFiles"
           />
+          <ReminderSetRow v-for="r in reminderRows.get(i) || []" :key="r.id" :reminder="r" />
+          <MemoryNoteRow v-for="n in memoryRows.get(i) || []" :key="`${n.action}-${n.note.id}`" :item="n" />
+          </template>
         <QuestionCard
           v-if="chatStore.currentQuestion"
           :question="chatStore.currentQuestion"

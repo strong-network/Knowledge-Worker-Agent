@@ -11,7 +11,7 @@ import { toolActionLabel, toolSubject } from '../../utils/toolLabels'
 import { formatTokens, formatCost } from '../../utils/format'
 import { isTodoTool, latestTodos } from '../../utils/todos'
 import { isSkillTool, skillNameFromArgs, isForcedSkill } from '../../utils/skills'
-import type { ToolCall, UsageInfo } from '../../stores/chat'
+import type { BackgroundJob, ToolCall, UsageInfo } from '../../stores/chat'
 import AgentAvatar, { type AvatarState, type WorkFace, workFaceFor } from './AgentAvatar.vue'
 import TurnPlan from './TurnPlan.vue'
 
@@ -43,6 +43,8 @@ const props = defineProps<{
   content: string
   streaming?: boolean
   stepCount?: number
+  // Jobs the turn waits for after its reply, such as a command left running.
+  backgroundJobs?: BackgroundJob[]
   toolCalls?: ToolCall[]
   createdAt?: string
   usage?: UsageInfo | null
@@ -65,7 +67,22 @@ const props = defineProps<{
 const working = computed(() =>
   (props.stepCount || 0) > 0 || (props.toolCalls?.length || 0) > 0 || !!props.content,
 )
-const busyLabel = computed(() => (working.value ? 'Working on it...' : 'Thinking about it...'))
+const busyLabel = computed(() => waitingLabel(props.backgroundJobs || []) || (working.value ? 'Working on it...' : 'Thinking about it...'))
+// What the turn waits for, named in the label's hover text.
+const busyTitle = computed(() => (props.backgroundJobs || []).map(j => j.title).filter(Boolean).join('\n'))
+
+// After its reply, a turn can wait for jobs the agent left running: a command,
+// or a sub-task. A job that never ends, such as a web server, waits until the
+// response is stopped.
+function waitingLabel(jobs: BackgroundJob[]): string {
+  if (jobs.length === 0) return ''
+  if (jobs.length > 1) return `Waiting for ${jobs.length} background jobs to finish...`
+  switch (jobs[0].kind) {
+    case 'shell': return 'Waiting for a command to finish...'
+    case 'subagent': return 'Waiting for a sub-task to finish...'
+    default: return 'Waiting for a background job to finish...'
+  }
+}
 
 const avatarState = computed<AvatarState>(() => {
   if (!props.newest) return 'static'
@@ -404,7 +421,8 @@ onMounted(() => {
                 <span v-if="bar.key === 'connectors' && connectorNames.length > 1" class="tool-server-tag">
                   {{ row.tool.mcpServer }}
                 </span>
-                <span v-if="row.tool.status === 'blocked'" class="tool-blocked-tag">needs approval</span>
+                <span v-if="row.tool.status === 'blocked'" class="tool-blocked-tag">{{ row.tool.hint ? 'turned off' : 'needs approval' }}</span>
+                <span v-else-if="row.tool.status === 'error' && row.tool.hint" class="tool-blocked-tag">refused</span>
               </div>
               <!-- Live subagent progress on a running `task` delegation row. -->
               <div
@@ -430,11 +448,14 @@ onMounted(() => {
                 <div class="tool-detail-label">Inputs</div>
                 <pre class="tool-detail-content">{{ formatToolArgs(row.tool.args) }}</pre>
               </div>
+              <!-- Why Microsoft refused a call, before the error opencode reports for it. -->
+              <div v-if="row.tool.status === 'error' && row.tool.hint" class="tool-blocked-hint">{{ row.tool.hint }}</div>
               <div v-if="row.tool.output" class="tool-detail-section">
                 <div class="tool-detail-label">{{ row.tool.status === 'blocked' ? 'Reason' : 'Output' }}</div>
                 <pre class="tool-detail-content">{{ formatToolOutput(row.tool.output) }}</pre>
               </div>
-              <div v-if="row.tool.status === 'blocked'" class="tool-blocked-hint">
+              <div v-if="row.tool.status === 'blocked' && row.tool.hint" class="tool-blocked-hint">{{ row.tool.hint }}</div>
+              <div v-else-if="row.tool.status === 'blocked'" class="tool-blocked-hint">
                 This action requires approval. Actions set to "ask" are auto-rejected when running
                 non-interactively. To allow it, enable auto-approve (YOLO) for this session or adjust the
                 permission settings.
@@ -455,7 +476,7 @@ onMounted(() => {
       <div v-else v-html="getRendered()" @click="onReplyClick($event, files)"></div>
       <span v-if="streaming" class="typing-cursor">
         <span class="tspinner" aria-hidden="true"></span>
-        <span class="tlabel">{{ busyLabel }}</span>
+        <span class="tlabel" :title="busyTitle || undefined">{{ busyLabel }}</span>
       </span>
     </div>
 
@@ -576,6 +597,9 @@ onMounted(() => {
 .msg-bubble :deep(.kwa-file-image) { display: inline-block; max-width: 100%; margin: 6px 0; vertical-align: top; }
 .msg-bubble :deep(img) { max-width: 100%; height: auto; }
 .msg-bubble :deep(.kwa-file-image > img) { display: block; border-radius: 6px; }
+.msg-bubble :deep(.kwa-file-media) { display: inline-block; max-width: 100%; margin: 6px 0; vertical-align: top; }
+.msg-bubble :deep(.kwa-file-media > video) { display: block; max-width: 100%; max-height: 480px; border-radius: 6px; background: #000; }
+.msg-bubble :deep(.kwa-file-media > audio) { display: block; width: 360px; max-width: 100%; }
 .msg-bubble :deep(.kwa-web-image) {
   font: inherit; font-size: 13px; color: var(--text2); background: var(--surface2);
   border: 1px dashed var(--border); border-radius: 6px; padding: 8px 12px; cursor: pointer;

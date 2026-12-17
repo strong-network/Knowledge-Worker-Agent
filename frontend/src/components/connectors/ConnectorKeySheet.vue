@@ -11,6 +11,7 @@ import type { McpServer } from '../../api'
 import { useConnectorsStore } from '../../stores/connectors'
 import { displayName, helpText } from '../../utils/connectorStatus'
 import { useModalDialog } from '../../composables/useModalDialog'
+import { connectorValue, track } from '../../analytics'
 
 const props = defineProps<{ server: McpServer }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -45,6 +46,7 @@ async function save() {
   }
   // Nothing on the page needs the key once it is stored.
   key.value = ''
+  track('connector_signed_in', { connector: connectorValue(props.server), sign_in: 'api_key' })
   if (!props.server.enabled) {
     phase.value = 'saved'
     return

@@ -34,11 +34,19 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("OPENCODE_CONFIG_DIR", empty)
+	// The connector list reads Microsoft sign-ins, and reading one kept by an
+	// earlier release moves it: never the user's own.
+	home, err := os.MkdirTemp("", "mcp-kwa-home-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("KWA_HOME", home)
 	for _, n := range env.Names(config.EnvCentralConfig) {
 		os.Unsetenv(n)
 	}
 	code := m.Run()
 	os.RemoveAll(empty)
+	os.RemoveAll(home)
 	os.Exit(code)
 }
 

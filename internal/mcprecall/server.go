@@ -6,12 +6,15 @@ package mcprecall
 // Cross-session retrieval: the `recall` MCP server.
 //
 // This is a thin bridge, deliberately. It speaks JSON-RPC 2.0 on stdio to
-// opencode, and HTTP GET to the already-running web server. It holds no
+// opencode, and HTTP to the already-running web server. It holds no
 // database handle and contains no retrieval logic, so:
 //
-//   - it cannot write to anything, by construction rather than by discipline;
+//   - it can change reminders and notes and nothing else, by construction
+//     rather than by discipline: its only requests that aren't GET are POSTs
+//     to four fixed routes;
 //   - the JSON shapes the agent sees are produced in exactly one place
-//     (internal/recall), which is what makes them a stable contract.
+//     (internal/recall, internal/reminders), which is what makes them a
+//     stable contract.
 //
 // The protocol details below were established by running a probe server
 // against a real opencode 1.18.30 and recording every frame it sent, rather
@@ -28,12 +31,15 @@ package mcprecall
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -68,15 +74,20 @@ type Server struct {
 	In      io.Reader
 	Out     io.Writer
 	Client  *http.Client
+	// Dir is the folder opencode runs this server in, one per folder: it names
+	// the chat a reminder is added from.
+	Dir string
 }
 
 // New builds a Server with sane transport defaults.
 func New(baseURL string, in io.Reader, out io.Writer) *Server {
+	dir, _ := os.Getwd()
 	return &Server{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		In:      in,
 		Out:     out,
 		Client:  &http.Client{Timeout: 30 * time.Second},
+		Dir:     dir,
 	}
 }
 
@@ -174,12 +185,18 @@ func (s *Server) callTool(ctx context.Context, req request) any {
 		return rpcError(req.ID, -32602, "invalid params")
 	}
 
-	path, query, err := routeTool(p.Name, p.Arguments)
+	rt, err := routeTool(p.Name, p.Arguments)
 	if err != nil {
 		return rpcError(req.ID, -32602, err.Error())
 	}
+	switch p.Name {
+	case "reminder_add", "memory_remember", "memory_forget":
+		rt.body["dir"] = s.Dir
+	case "memory_search":
+		rt.query.Set("dir", s.Dir)
+	}
 
-	body, status, err := s.get(ctx, path, query)
+	body, status, err := s.send(ctx, rt)
 	if err != nil {
 		// A transport failure is reported as a tool error rather than a
 		// protocol error: the agent should see "recall is unavailable" and
@@ -204,14 +221,25 @@ func toolFailure(msg string) map[string]any {
 	}
 }
 
-func (s *Server) get(ctx context.Context, path string, q url.Values) ([]byte, int, error) {
-	u := s.BaseURL + path
-	if len(q) > 0 {
-		u += "?" + q.Encode()
+func (s *Server) send(ctx context.Context, rt route) ([]byte, int, error) {
+	u := s.BaseURL + rt.path
+	if len(rt.query) > 0 {
+		u += "?" + rt.query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	method, reqBody := http.MethodGet, io.Reader(nil)
+	if rt.body != nil {
+		b, err := json.Marshal(rt.body)
+		if err != nil {
+			return nil, 0, err
+		}
+		method, reqBody = http.MethodPost, bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, reqBody)
 	if err != nil {
 		return nil, 0, err
+	}
+	if rt.body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := s.Client.Do(req)
 	if err != nil {
@@ -222,11 +250,27 @@ func (s *Server) get(ctx context.Context, path string, q url.Values) ([]byte, in
 	return b, resp.StatusCode, err
 }
 
-// routeTool maps a tool call to a read-only endpoint.
+// route is the request a tool call becomes: a GET, or a POST of body.
+type route struct {
+	path  string
+	query url.Values
+	body  map[string]any
+}
+
+// reminderID is what a reminder's id looks like, and noteRef a note's, so
+// one can't name another route.
+var (
+	reminderID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	noteRef    = regexp.MustCompile(`^m?[0-9]{1,18}$`)
+)
+
+// routeTool maps a tool call to an endpoint.
 //
-// Only GET, and only these three paths. That is what makes "the MCP process
-// never writes" a property of the code rather than a promise.
-func routeTool(name string, args map[string]any) (string, url.Values, error) {
+// GETs to these paths, and POSTs to /api/reminders,
+// /api/reminders/{id}/update, /api/memory and /api/memory/{id}/forget only.
+// That is what makes "the MCP process changes nothing but reminders and
+// notes" a property of the code rather than a promise.
+func routeTool(name string, args map[string]any) (route, error) {
 	q := url.Values{}
 	str := func(k string) string {
 		if v, ok := args[k].(string); ok {
@@ -258,11 +302,11 @@ func routeTool(name string, args map[string]any) (string, url.Values, error) {
 		set("offset", num("offset"))
 		set("min_messages", num("min_messages"))
 		set("notes", str("notes"))
-		return "/api/recall/sessions", q, nil
+		return route{path: "/api/recall/sessions", query: q}, nil
 	case "recall_search":
 		query := str("query")
 		if query == "" {
-			return "", nil, fmt.Errorf("recall_search: query is required")
+			return route{}, fmt.Errorf("recall_search: query is required")
 		}
 		set("q", query)
 		set("role", str("role"))
@@ -271,11 +315,11 @@ func routeTool(name string, args map[string]any) (string, url.Values, error) {
 		set("project", str("project"))
 		set("limit", num("limit"))
 		set("offset", num("offset"))
-		return "/api/recall/search", q, nil
+		return route{path: "/api/recall/search", query: q}, nil
 	case "recall_read":
 		sid := str("session_id")
 		if sid == "" {
-			return "", nil, fmt.Errorf("recall_read: session_id is required")
+			return route{}, fmt.Errorf("recall_read: session_id is required")
 		}
 		set("session_id", sid)
 		set("limit", num("limit"))
@@ -283,7 +327,49 @@ func routeTool(name string, args map[string]any) (string, url.Values, error) {
 		set("order", str("order"))
 		set("from", str("from"))
 		set("to", str("to"))
-		return "/api/recall/read", q, nil
+		return route{path: "/api/recall/read", query: q}, nil
+	case "reminder_list":
+		q.Set("brief", "1")
+		return route{path: "/api/reminders", query: q}, nil
+	case "reminder_add":
+		q.Set("brief", "1")
+		return route{path: "/api/reminders", query: q, body: map[string]any{
+			"text": str("text"), "due": str("due"), "remind_at": str("remind_at"), "repeat": str("repeat"),
+		}}, nil
+	case "reminder_update":
+		id := str("id")
+		if !reminderID.MatchString(id) {
+			return route{}, fmt.Errorf("reminder_update: id is required, as reminder_list gives it")
+		}
+		action := str("action")
+		switch action {
+		case "done", "move", "cancel":
+		default:
+			return route{}, fmt.Errorf("reminder_update: action is done, move or cancel")
+		}
+		q.Set("brief", "1")
+		return route{path: "/api/reminders/" + id + "/update", query: q, body: map[string]any{
+			"action": action, "remind_at": str("remind_at"),
+		}}, nil
+	case "memory_search":
+		query := str("query")
+		if query == "" {
+			return route{}, fmt.Errorf("memory_search: query is required")
+		}
+		q.Set("q", query)
+		set("limit", num("limit"))
+		return route{path: "/api/memory/search", query: q}, nil
+	case "memory_remember":
+		return route{path: "/api/memory", body: map[string]any{
+			"text": str("text"), "kind": str("kind"), "triggers": str("triggers"), "scope": str("scope"), "replaces": str("replaces"),
+			"internal": args["internal"] == true || strings.EqualFold(str("internal"), "true"),
+		}}, nil
+	case "memory_forget":
+		id := str("id")
+		if !noteRef.MatchString(strings.ToLower(id)) {
+			return route{}, fmt.Errorf("memory_forget: id is required, such as m12")
+		}
+		return route{path: "/api/memory/" + strings.ToLower(id) + "/forget", body: map[string]any{}}, nil
 	}
-	return "", nil, fmt.Errorf("unknown tool: %s", name)
+	return route{}, fmt.Errorf("unknown tool: %s", name)
 }

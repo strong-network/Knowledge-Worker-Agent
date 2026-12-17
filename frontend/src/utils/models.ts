@@ -144,6 +144,14 @@ export function providerOf(id: string): string {
   return i > 0 ? id.slice(0, i) : ''
 }
 
+// withoutVersionTag drops the "@version" tag Vertex model ids end in, for
+// display: "google-vertex/claude-sonnet-5@default" → "google-vertex/claude-sonnet-5".
+// Only an "@" after the last slash is a tag; one before it is part of the name.
+export function withoutVersionTag(id: string): string {
+  const at = id.lastIndexOf('@')
+  return at > 0 && at > id.lastIndexOf('/') ? id.slice(0, at) : id
+}
+
 // resolvePreset maps a preset name ("default" / "thinking") to a concrete model
 // id.
 //
@@ -156,15 +164,22 @@ export function providerOf(id: string): string {
 //
 // The heuristic below is NOT redundant with that: it is what runs in built-in
 // mode, where no artifact nominates anything.
+//
+// `serverDefault` is the model the server runs for a chat with no model of its
+// own. Without a nomination it decides Default, because the server prefers the
+// first signed-in provider's models and the heuristic can't: with two providers
+// signed in, the heuristic would arm and name the other provider's model.
 export function resolvePreset(
   preset: 'default' | 'thinking',
   models: string[],
   nominated?: Record<string, string>,
+  serverDefault?: string,
 ): string {
   const pick = nominated?.[preset]
   // Still check availability: the nomination is resolved against the server's
   // model list, and the browser's copy can lag it by a poll interval.
   if (pick && models.includes(pick)) return pick
   if (preset === 'thinking') return latestOpus(models) || firstPinned(models, PREFERRED_THINKING_GPT)
+  if (serverDefault && models.includes(serverDefault)) return serverDefault
   return latestSonnet(models) || firstPinned(models, PREFERRED_DEFAULT_GPT)
 }

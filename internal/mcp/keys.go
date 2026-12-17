@@ -155,6 +155,13 @@ var onConfigChange func()
 // SetConfigChangeHook installs the function run after a server's config changes.
 func SetConfigChangeHook(fn func()) { onConfigChange = fn }
 
+// onEnabled runs, in the background, after the user turns a server on or off
+// and opencode has the change.
+var onEnabled func(name string, enabled bool)
+
+// SetEnabledHook installs the function run after the user turns a server on or off.
+func SetEnabledHook(fn func(name string, enabled bool)) { onEnabled = fn }
+
 func configChanged() {
 	if onConfigChange != nil {
 		onConfigChange()

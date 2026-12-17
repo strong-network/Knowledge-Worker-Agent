@@ -8,6 +8,310 @@ the project's history, starting after 1.1.2.
 
 - First public release.
 
+### Added
+
+- **A notice when your workspace has an update.** When a new version of the workspace's image is
+  ready, a banner at the top of Knowledge Worker Agent says so, with **Open SecurSpaces console**,
+  which opens the project's page in the console, where the workspace's card offers **Update**. So
+  people who use Knowledge Worker Agent as an installed app learn about updates without visiting
+  the console. Knowledge Worker Agent reads the notification the platform already sends, while
+  the app is open, and never marks it read. The banner goes away once the workspace runs a newer
+  version, or when you dismiss it. Set `KWA_UPDATE_NOTICE=off` to turn it off.
+
+### Added
+
+- **Video and audio play in the Files panel.** Opening an MP4, WebM, MOV or other video file in
+  the Files panel or the document window plays it there, and so do MP3, WAV, M4A and other audio
+  files, streamed from the workspace so you can seek without waiting for the whole file. When the
+  agent replaces the file, the player loads the new one where you were. When the browser can't
+  play a file's format, or the agent is still writing it, the player says so and offers the
+  download. A shared chat's guests get the same players.
+- **Video and audio play in replies.** A video or audio file from the chat's folder that the agent
+  shows in its reply, as it shows an image, plays in the chat, with Download beside it. The agent
+  is told it can do this.
+
+### Fixed
+
+- **Files over 2 MB no longer fail to open.** Images of any size show in the Files panel, read
+  straight from the workspace. Other files over 2 MB, which the panel can't show, offer the
+  download instead of failing with "Failed to open file".
+
+## 2.4.1 (2026-12-11)
+
+### Fixed
+
+- **Thinking works again in chats from before 2.4.0.** A chat that used Thinking before the
+  update to opencode 2.5.1 failed on Thinking afterwards, with "Invalid `signature` in
+  `thinking` block. The block is bound to a different conversation", because its earlier
+  thinking was made with other instructions and tools. When a provider you sign in to with
+  your organization's account refuses such thinking, Knowledge Worker Agent now sends the
+  request again without the earlier turns' thinking, which the chat doesn't need to go on, and
+  leaves it out of the chat's later requests.
+
+## 2.4.0 (2026-12-11)
+
+### Security
+
+- The Go toolchain floor is 1.27.5, which fixes six standard-library vulnerabilities in 1.27.4
+  that the server reaches: excessive memory or CPU use from crafted media types, multipart field
+  names, JSON input, host names and proxied trailers (GO-2026-7037, GO-2026-7039,
+  GO-2026-7038, GO-2026-7051, GO-2026-7052), and an `https://` proxy that could read an HTTPS
+  request to a host the client had reached through it over plain HTTP (GO-2026-7049).
+  `golang.org/x/net` is v0.64.0, which fixes GO-2026-7051 and GO-2026-7052 in its own copy of
+  that code.
+- DOMPurify, which sanitizes rendered Markdown and drawings, is 3.5.1, fixing two advisories
+  (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q) in an option the app doesn't use.
+
+### Changed
+
+- **opencode 2.5.1.** At its next start, Knowledge Worker Agent replaces opencode 2.2.5 with 2.5.1,
+  and the release image embeds 2.5.1 as its fallback copy. GitHub Copilot's model list is now
+  the one your Copilot account offers, and its **Auto** model, which picks a model for each
+  session, isn't offered. Pinning 2.2.5 again keeps every chat, including turns taken on 2.5.1.
+- **opencode's automations stay off.** From opencode 2.4, the agent can schedule prompts and
+  commands that opencode runs inside its server, outside any chat, so their results would never
+  show. The configuration Knowledge Worker Agent hands opencode turns them off; scheduled tasks
+  and reminders do that work. A central configuration that sets `automations` keeps its
+  setting.
+- **`CLAUDE.md` files aren't followed.** From opencode 2.3, a folder's `CLAUDE.md`, and
+  `~/.claude/CLAUDE.md` when there's no global `AGENTS.md`, become instructions for the agent.
+  Knowledge Worker Agent sets `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1` for opencode, unless the
+  environment sets it or `OPENCODE_DISABLE_CLAUDE_CODE`. Skills in `.claude` folders still load.
+- **A response waits for the work the assistant left running.** When the assistant runs a
+  command or a sub-task in the background, the response now waits for it and then answers its
+  result, in a new paragraph. Before, that answer came in a reply the chat never showed. While it
+  waits, the chat says **Waiting for a command to finish...** (or a sub-task, or several
+  background jobs), with the jobs in its hover text; shared chats show no job details. **Stop**
+  ends the jobs too: `opencode run` now gets a SIGTERM, which cancels them, before it's killed.
+  A response waits an hour in all, and a scheduled run 20 minutes; then the jobs are cancelled
+  and the assistant finishes its reply.
+- **Looking up connector tools isn't listed.** Before most connector calls, the assistant looks
+  the tool up in opencode's catalog; that lookup no longer adds a **Finding connector tools** row.
+  One that fails still shows.
+
+## 2.3.0 (2026-12-01)
+
+### Added
+
+- **Sign in to a model provider with your organization's account.** A provider in the central
+  configuration can take `kwa.auth.type` `oidc`: each user signs in to the organization's
+  OpenID Connect identity provider in **Accounts & connections**, by opening the sign-in page and
+  pasting back the address their browser lands on. Knowledge Worker Agent renews the sign-in
+  before it expires, adds it to opencode's requests through a local proxy, and keeps the token
+  out of opencode's configuration; **Sign out** revokes it. Diagnostics shows the account and
+  when the sign-in expires and was last renewed, never a token. A provider can use opencode
+  2.x's `providers` schema; an artifact that declares the same provider in both schemas is
+  ignored, with a warning. A provider whose sign-in type this version doesn't know shows as
+  needing a newer version. **Test** explains a model the provider doesn't serve (HTTP 412), a
+  usage limit (429) and a gateway policy refusal (446). The example configuration adds
+  `gateway.json`.
+- **Today.** A page that opens first, in a tab of its own before the chats: the leftmost tab,
+  which can't be closed, with the number of things that need you now. **Needs you** lists the
+  chats waiting for your answer, with the agent's question, and scheduled tasks waiting for a
+  decision about a missed run, with **Run now** and **Skip**; then chats with a result you
+  haven't seen. **Scheduled today** lists today's runs, done, failed, running or still to come.
+  **Start a new chat…** sends a message in a new tab. A new window opens on Today, and a reload
+  keeps the tab that showed; closing the last chat shows Today instead of a new chat. On
+  screens 768 pixels wide or less, Today is first in the sidebar. The day is the browser's: the
+  page turns at its midnight and when its time zone changes.
+  `GET /api/sessions/activity` says what a waiting chat waits for and whether the assistant has
+  replied in a chat, and `GET /api/scheduled-tasks/runs?from=&to=` lists every task's runs in a
+  window.
+- **Reminders.** Ask the agent to remind you ("remind me on Friday at 9:00 to send the report"),
+  and it adds a reminder: by default 9:00 the day before something due on a date, or an hour
+  before something due at a time, in your browser's time zone. It can repeat daily, on weekdays
+  or weekly. The chat shows **Reminder set**, with **Undo**. On Today, due and overdue
+  reminders are under **Do now**, and the next 7 days under **Coming up**, with **Done**,
+  **Snooze** (later today, tomorrow, next week or a time you pick) and **Edit**, **Open chat**
+  and **Delete**; each with **Undo**. A reminder notifies once when it comes due, in one
+  window. Until your first reminder, Today shows examples that fill in a new chat. A chat's
+  first message, and the first after a long chat is compacted, tells the agent your local date,
+  time and time zone and what's due today. The recall server adds `reminder_add`,
+  `reminder_list` and `reminder_update`; scheduled runs can list reminders but not change them,
+  and shared chats can't use them. Routes: `/api/reminders`, `/api/time-zone`.
+- **Memory.** Ask the agent to remember something ("remember that I prefer short answers"),
+  and it keeps a one-sentence note: a preference, a fact, a decision or an activity. The chat
+  shows **Remembered**, with **Undo**. A note is about you, such as your role or how you want
+  the agent to work in general, or by topic, such as how you want one kind of work done or a
+  decision. Notes come into chats a little at a time: notes about you when a chat starts (again
+  when they change, every 15 messages, and after a long chat is compacted), and up to 3 notes
+  by topic when a message mentions what they're about: one of its words or short phrases ("use
+  case" doesn't come up for "use"), or two of them when they're words you use in more than 1
+  in 10 of your messages. Activities expire after 30 days, and a note that will date, such as a
+  headcount or a rule for one migration, after 90. A note can be **Internal**: the agent keeps
+  it out of anything for people outside the company, and chats you share don't get it.
+  The agent can search them and forget one when asked. **Settings** > **Memory** lists every
+  note under **About you** and **By topic**, with the words that bring a note by topic into a
+  chat and when a note expires, to search, add, edit and forget, with **Let KWA remember things**, **Export my memory**
+  and **Forget everything**; Today shows **Remembered lately**, or what memory does before the
+  first note. Notes that look like a password or key aren't kept. In a shared chat, only
+  preferences come in, and the share dialog says how many notes and reminders the chat already
+  had. `KWA_MEMORY=off` turns memory off for the workspace; off, KWA neither adds nor uses
+  notes, and the agent doesn't see the memory tools. The recall server, **Memory and past
+  chats** in Connectors, adds `memory_remember`, `memory_search` and `memory_forget`. Routes:
+  `/api/memory`.
+- **Reminders in Outlook.** While the Outlook Calendar connector is on and signed in, a
+  reminder can also go to your Outlook calendar, so it reaches you while your workspace is
+  stopped. The first time, the chat's **Reminder set** row asks: **Always**, **Just this one**,
+  **Not this one** or **Never**; after that, **Add to Outlook** or **Not this one**. Today's
+  **Add reminders to Outlook** sets **Always**, **Ask each time** or **Never**. KWA itself, not
+  the agent, adds a short private event at the reminder time, with no Teams link and shown as
+  free, moves it when the reminder is snoozed or edited, and deletes it when the reminder is
+  done or deleted before then. It touches only the events it made, and leaves alone one you
+  deleted in Outlook. The agent's Access setting for the calendar doesn't change; a
+  connector capped at read-only isn't used. Routes: `/api/reminders/outlook`,
+  `/api/reminders/{id}/outlook`.
+- **KWA learns as you work.** Ten minutes after a chat goes quiet, KWA reads what you wrote
+  there with a small model and keeps only what will still matter in a month: at most 2 changes
+  at a time, 3 from a chat and 10 in all a day. It reads your messages only, never the agent's
+  replies, tool results, files, attachments, guests' messages, temporary chats, scheduled
+  runs, chats from before this release or what was said while memory was off. It's told your
+  skills, so it doesn't copy what a skill already does. A new note about you, and a change to
+  a note you wrote or asked for, is only proposed: **Accept** or **Dismiss** it on Today or on
+  the Memory page. Everything else KWA changed on its own is
+  listed for 30 days under **Changes KWA made on its own**, with **Undo**. Deleting a chat asks
+  whether to forget what KWA learned there; tidy-up keeps it, and says so. Routes:
+  `/api/memory/history`, `/api/memory/entries/{id}/accept` and `/dismiss`, and
+  `DELETE /api/sessions/{id}?memory=forget`.
+
+- **Learn from your past chats.** Memory doesn't read the chats you had before it, unless you
+  ask: **Learn from my chats**, on the Memory page and on Today while you have no notes, reads
+  what you wrote in your chats of the last 30 days, not the assistant's replies, guests'
+  messages, temporary chats or scheduled runs. It reads the chats used longest ago first and a
+  long chat in parts, and keeps up to 30 preferences, facts and decisions, at most 3 from one
+  chat, each dated by its chat. Then it reads the names of your chats of the last 30 days and
+  proposes up to 3 things you do regularly, such as a report you write. Notes about you wait
+  for you to accept them. One **Undo** under **Changes KWA made on its own** takes it all
+  back, apart from the notes you accepted. Routes:
+  `GET`/`POST /api/memory/learn`.
+- **Your Microsoft profile in memory.** While the Microsoft 365 People connector is on and
+  signed in, KWA reads your job title, department and manager with its own Microsoft sign-in,
+  once a day, and gives them to the agent with your preferences and facts (not in shared
+  chats, not while memory is off). The Memory page shows them under **About you**, with a
+  switch to leave them out; Diagnostics says whether they're in use. Route:
+  `PUT /api/memory/microsoft`.
+- **Memory and reminders in Diagnostics and usage data.** Diagnostics shows, in counts, whether
+  memory is on, the notes by where they came from, proposals waiting, recent automatic changes,
+  chats the background reading couldn't read and why (such as no small model), open
+  reminders, and whether reminders can go to Outlook. Usage data adds `reminder_changed`,
+  `reminder_outlook_chosen`, `memory_note_changed` (with the note's origin and age in days)
+  and `memory_switched`; no reminder or note text is sent.
+
+### Changed
+
+- **The model selector names the models behind Default and Thinking.** Under each one's
+  description, the composer's selector shows the model it runs, such as
+  `github-copilot/claude-sonnet-5`, without a version tag such as `@default`, or
+  **Not available yet** before you sign in to a provider. `GET /api/providers` adds
+  `defaultModel`, the model a chat with no model of its own runs.
+- **A result that arrives while the browser is closed shows as new.** A chat made since the
+  browser last looked, such as a scheduled run's, gets the new-result dot once the assistant
+  has replied, rather than counting as seen. Chats made elsewhere join the chat list without a
+  reload.
+
+### Fixed
+
+- **Default and Thinking follow a sign-in.** After signing in to a provider or saving its key
+  in **Accounts & connections**, the composer showed "Not available yet" under Default and
+  Thinking, and Thinking couldn't be picked, until the page was reloaded. The model list now
+  reloads whenever a provider becomes usable or stops being usable.
+- **Default is the model a chat runs, with two providers signed in.** With Google Cloud and
+  GitHub Copilot both signed in, picking Default could set a Copilot model, while a chat with
+  no model of its own ran a Google Cloud one. Default now always means the server's default.
+  And when the central configuration names a Default model on one provider while another is
+  the first signed in, a chat with no model of its own runs the named model too.
+- **A Microsoft connector that your organization's sign-in policy blocks says so.** When a
+  Conditional Access policy, such as one that requires a managed device, blocks a Microsoft
+  connector you're signed in to, the call showed only "Issuer mismatch in authorization server
+  metadata", and the agent suggested changing the connector's setup. The call now shows
+  **Refused**, with why Microsoft refused it and what to do: sign in from a device your
+  organization manages, or ask IT. While a connector uses KWA's Microsoft sign-in, the agent
+  is told what the error means too, in its instructions rather than in every message.
+- **The window buttons match the sidebar on macOS.** In the installed app with its title bar
+  hidden, the window buttons on macOS sat on a grey box, the tab strip's color, over the
+  sidebar's header. They now take the color of the row under them: the sidebar on the left,
+  the tab strip on the right (Windows and Linux).
+- **A Markdown preview no longer stops at a placeholder in angle brackets.** Text such as
+  `<Template>` or `<name>` was taken for an HTML tag: `<template>` hid everything after it,
+  and unknown tags vanished. In previews, chats and the comparison of changes, HTML in
+  Markdown now renders only for common formatting tags (such as `<br>`, `<kbd>`, `<sup>` and
+  `<details>`); any other tag shows as written.
+- **The agent doesn't search your other chats in a shared chat.** While a chat is shared, the
+  agent can't search your other chats or your notes, in your messages or anyone else's, and a
+  guest's messages can't use the recall server at all, so the agent doesn't bring other chats
+  into one that others read. KWA sets this as the chat's own opencode permissions
+  before each turn, which hold whatever agent the chat uses, and which its subagents inherit.
+  When they can't be set, the message isn't sent. Coworkers still prompt your agent, with your
+  files, connectors and credentials.
+
+## 2.2.2 (2026-11-20)
+
+### Added
+
+- **Folders in the chat list.** Starred and Recent are folders now, and people add their own,
+  each with a name and one of six colors, from **New folder** at the top of **Chat sessions** or
+  from a chat's **Move to folder**. A chat is in one folder. A folder's menu (**⋯** or a
+  right-click) renames it, changes its color or deletes it; deleting moves its chats to Recent.
+  The list sorts by last activity or by name; Starred stays first and Recent last, by activity,
+  showing its newest five until **Show all**. Folders are kept with the workspace; the sort, and
+  which folders are open, are kept per browser.
+- **Tabs.** The open chats show as tabs above the chat. Opening a chat takes the active tab, or
+  goes to its tab; **Ctrl** or **Cmd** and a click, a middle click, **Open in new tab** and **+**
+  open a new tab. Each browser window keeps its tabs across a reload, and a new window starts
+  with the last set. In the installed app with its title bar hidden, the tabs are the title bar.
+  Not on screens 768 pixels wide or less.
+- **Chat status on tabs and in the chat list**: an orange dot when a chat needs input, a turning
+  ring while it works, a blue dot for a result not seen yet. `GET /api/sessions/activity` says
+  which chats run or wait, and which have new activity.
+- **Microsoft 365 as one connector.** Connectors that sign in with the same Microsoft app (client
+  ID and tenant) are one entry in **Connectors**, **Microsoft 365**: one switch turns them all on
+  or off, with one reload of opencode (`PUT /api/mcp/enabled`), and one sign-in covers every one
+  that's on. **Choose services** turns single ones on or off; one turned on later shows
+  **Connecting…** while it joins the sign-in, without a sign-in of its own. Signing out signs out
+  of all of them, after asking, and turns them off. **Set up your assistant** and **New in your
+  workspace** list them once too. `GET /api/mcp/servers` gives each its `group`.
+- **What the agent can do with a connector.** A connector Knowledge Worker Agent signs in to has
+  an **Access** setting: **Read-only**, **Read and write**, or a choice of tools, listed by what
+  they do. **Read and write** asks for confirmation first. The agent can't see or use a tool that
+  is turned off, and the chat shows such a call as turned off, with where to change it. A
+  connector artifact's `kwa.access` block classifies its tools and sets the default, which is
+  **Read-only**; `max: "read"` keeps it there. `GET` and `PUT /api/mcp/servers/{name}/access`
+  read and save it.
+
+### Changed
+
+- **The chat list's rows are one line**: the chat's state, its name, and when it was last active
+  or a tab icon when it's open in a tab. The list sorts by a chat's last message; renaming or
+  starring a chat no longer moves it. Right-click, **Shift+F10** and the context menu key open a
+  chat's menu, which has **Move to Starred**, **Move to folder** and **Move to Recent** in place
+  of **Star** and **Remove star**; the chat header's **⋯** has them too. Shared chats are in their
+  folders with a share icon, rather than a group of their own. The chat header is 44 pixels high.
+- Microsoft sign-ins are kept per app, in `.system/entra/apps/`, rather than per connector.
+  Existing sign-ins move there at the first start.
+
+### Fixed
+
+- A Microsoft connector whose permission an administrator hadn't granted yet (AADSTS65001)
+  stayed signed out until the next sign-in. Knowledge Worker Agent now tries again every 15
+  minutes, and the other connectors of the sign-in keep working meanwhile.
+
+## 2.2.1 (2026-11-19)
+
+### Added
+
+- **Usage analytics with Pendo, on by default.** The main page tells Pendo which features are
+  used: page views, clicks and a short list of Knowledge Worker Agent's own events, such as a
+  message sent or a chat shared. No names, email addresses, messages, titles, file names or
+  paths: element text, screen recording, network logs and browser storage are off, and page and
+  link addresses are replaced. The visitor is a hash of the workspace ID, the account the
+  platform's domain. `KWA_PENDO=off` turns it off completely; `KWA_PENDO_APP_ID` and
+  `KWA_PENDO_HOST` point it at another Pendo app or host. Diagnostics shows whether it's on.
+  Shared chats and the document window never load it.
+
+### Changed
+
+- **The release image is based on `strongnetwork/cloud_editor_generic` 2.3.12**, up from 2.3.11.
+
 ## 2.2.0 (2026-11-16)
 
 ### Added

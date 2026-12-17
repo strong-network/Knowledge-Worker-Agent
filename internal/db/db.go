@@ -258,6 +258,84 @@ func migrate() error {
 		PRIMARY KEY (path, v)
 	);
 	CREATE INDEX IF NOT EXISTS idx_file_versions_sha ON file_versions(sha256);
+
+	-- Reminders the user asked for (internal/reminders). Times are RFC 3339 in
+	-- the reminder's time zone; due_at is when the thing itself is due, a
+	-- date or a time. session_id and turn_id are where the agent added it;
+	-- prev is the reminder before its last change, for Undo.
+	CREATE TABLE IF NOT EXISTS reminders (
+		id          TEXT PRIMARY KEY,
+		text        TEXT NOT NULL,
+		remind_at   TEXT NOT NULL,
+		first_at    TEXT NOT NULL DEFAULT '',
+		due_at      TEXT NOT NULL DEFAULT '',
+		time_zone   TEXT NOT NULL DEFAULT '',
+		repeat      TEXT NOT NULL DEFAULT 'none',
+		state       TEXT NOT NULL DEFAULT 'pending',
+		session_id  TEXT NOT NULL DEFAULT '',
+		turn_id     TEXT NOT NULL DEFAULT '',
+		notified_at TEXT NOT NULL DEFAULT '',
+		prev        TEXT NOT NULL DEFAULT '',
+		created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+		updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
+	CREATE INDEX IF NOT EXISTS idx_reminders_state ON reminders(state);
+	CREATE INDEX IF NOT EXISTS idx_reminders_session ON reminders(session_id);
+
+	-- What KWA has put into a chat's context besides the user's messages
+	-- (internal/reminders): when its first-turn block was last sent, and the
+	-- opencode session's newest compaction then, so a later compaction sends
+	-- it again.
+	CREATE TABLE IF NOT EXISTS chat_context (
+		session_id    TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+		block_sent_at INTEGER NOT NULL DEFAULT 0,
+		compaction    TEXT NOT NULL DEFAULT ''
+	);
+
+	-- Notes about the user (internal/memory). origin is user (written or
+	-- edited by the user), asked (the user asked the agent) or agent (kept in
+	-- the background). session_id, chat_title and turn_id are where it came
+	-- from; the title stays when the chat is deleted.
+	CREATE TABLE IF NOT EXISTS memory_entries (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		kind          TEXT NOT NULL,
+		text          TEXT NOT NULL,
+		triggers      TEXT NOT NULL DEFAULT '',
+		importance    INTEGER NOT NULL DEFAULT 5,
+		origin        TEXT NOT NULL,
+		session_id    TEXT NOT NULL DEFAULT '',
+		chat_title    TEXT NOT NULL DEFAULT '',
+		turn_id       TEXT NOT NULL DEFAULT '',
+		project_id    TEXT NOT NULL DEFAULT '',
+		state         TEXT NOT NULL DEFAULT 'active',
+		expires_at    TEXT NOT NULL DEFAULT '',
+		superseded_by INTEGER NOT NULL DEFAULT 0,
+		created_at    DATETIME DEFAULT CURRENT_TIMESTAMP,
+		updated_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
+	CREATE INDEX IF NOT EXISTS idx_memory_state ON memory_entries(state);
+	CREATE INDEX IF NOT EXISTS idx_memory_session ON memory_entries(session_id);
+
+	-- The tools each chat turn used, so memory can tell a reply that may carry
+	-- what a tool read (internal/memory).
+	CREATE TABLE IF NOT EXISTS turn_tools (
+		turn_id    TEXT PRIMARY KEY,
+		session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		tools      TEXT NOT NULL DEFAULT ''
+	);
+
+	-- Changes memory made on its own, for Undo: added is a new note, replaced
+	-- a note that took another's place.
+	CREATE TABLE IF NOT EXISTS memory_history (
+		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		action      TEXT NOT NULL,
+		entry_id    INTEGER NOT NULL,
+		replaced_id INTEGER NOT NULL DEFAULT 0,
+		session_id  TEXT NOT NULL DEFAULT '',
+		chat_title  TEXT NOT NULL DEFAULT '',
+		undone      INTEGER NOT NULL DEFAULT 0,
+		created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
 	`
 	if _, err := DB.Exec(schema); err != nil {
 		return err
@@ -271,6 +349,12 @@ func migrate() error {
 	if err := startTemporaryClocks(); err != nil {
 		return err
 	}
+	if err := fillActivity(); err != nil {
+		return err
+	}
+	if _, err := DB.Exec(chatFoldersSchema); err != nil {
+		return err
+	}
 	if err := ensureSharedArtifactColumns(); err != nil {
 		return err
 	}
@@ -281,6 +365,15 @@ func migrate() error {
 		return err
 	}
 	if err := ensureProjectsColumns(); err != nil {
+		return err
+	}
+	if err := ensureChatContextColumns(); err != nil {
+		return err
+	}
+	if err := ensureReminderColumns(); err != nil {
+		return err
+	}
+	if err := ensureMemoryColumns(); err != nil {
 		return err
 	}
 	// Cross-session retrieval: the full-text index is derived and disposable, so a failure here
@@ -573,6 +666,11 @@ type SessionListItem struct {
 	// how many people have opened it, for the delete and stop confirmations.
 	Shared     bool   `json:"shared"`
 	GuestCount int    `json:"guest_count"`
+	// FolderID is the user's own folder the chat is in; "" for Starred or Recent.
+	FolderID string `json:"folder_id"`
+	// ActivityAt is the chat's last message (RFC 3339), which the chat list
+	// sorts by. updated_at also moves when a chat is renamed or starred.
+	ActivityAt string `json:"activity_at"`
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
 }
@@ -585,7 +683,7 @@ func ListSessions() []SessionListItem {
 			(SELECT COUNT(*) FROM session_notes n WHERE n.session_id = s.id) as note_count,
 			s.shared_at IS NOT NULL,
 			(SELECT COUNT(*) FROM session_guests g WHERE g.session_id = s.id),
-			`+lastActivity+`
+			`+lastActivity+`, `+expiryClock+`, s.folder_id
 		FROM sessions s
 		ORDER BY s.updated_at DESC
 	`)
@@ -598,13 +696,13 @@ func ListSessions() []SessionListItem {
 	var items []SessionListItem
 	for rows.Next() {
 		var id, cfgJSON, createdAt, updatedAt string
-		var draft, projectID, taskID sql.NullString
+		var draft, projectID, taskID, folderID sql.NullString
 		var projectStarred int
 		var msgCount int
 		var noteCount, guestCount int
 		var shared bool
-		var last int64
-		rows.Scan(&id, &cfgJSON, &draft, &projectID, &projectStarred, &createdAt, &updatedAt, &msgCount, &taskID, &noteCount, &shared, &guestCount, &last)
+		var last, clock int64
+		rows.Scan(&id, &cfgJSON, &draft, &projectID, &projectStarred, &createdAt, &updatedAt, &msgCount, &taskID, &noteCount, &shared, &guestCount, &last, &clock, &folderID)
 
 		var cfg config.SessionConfig
 		json.Unmarshal([]byte(cfgJSON), &cfg)
@@ -630,12 +728,14 @@ func ListSessions() []SessionListItem {
 			ProjectStarred: projectStarred == 1,
 			Draft:          draft.String,
 			Temporary:      cfg.Temporary,
-			ExpiresIn:      expiresIn(cfg.Temporary, last, now),
+			ExpiresIn:      expiresIn(cfg.Temporary, clock, now),
 			ParentID:       cfg.ParentID,
 			TaskID:         taskID.String,
 			NoteCount:      noteCount,
 			Shared:         shared,
 			GuestCount:     guestCount,
+			FolderID:       folderID.String,
+			ActivityAt:     time.Unix(last, 0).UTC().Format(time.RFC3339),
 			CreatedAt:      createdAt,
 			UpdatedAt:      updatedAt,
 		})
@@ -945,6 +1045,12 @@ func ensureSessionsColumns() error {
 		// Temporary chats: the last message from the user or the agent, or when the
 		// chat was made temporary. A temporary chat is deleted RetentionTemporary after it.
 		"activity_at": "ALTER TABLE sessions ADD COLUMN activity_at DATETIME",
+		// When the chat was last made temporary: its 24 hours start then if
+		// that's after its last activity (see expiryClock).
+		"temporary_since": "ALTER TABLE sessions ADD COLUMN temporary_since DATETIME",
+		// The user's own folder the chat is in, from chat_folders; NULL when
+		// it's in Starred or Recent (see folders.go).
+		"folder_id": "ALTER TABLE sessions ADD COLUMN folder_id TEXT",
 	})
 }
 
@@ -972,6 +1078,47 @@ func ensureProjectsColumns() error {
 func ensureScheduledTaskColumns() error {
 	return ensureColumns("scheduled_tasks", map[string]string{
 		"model": "ALTER TABLE scheduled_tasks ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+	})
+}
+
+// ensureChatContextColumns adds what memory records per chat: the profile
+// last sent (its hash and the turn), the owner's turns, the notes sent since
+// the last compaction, and every note and reminder the chat ever got.
+func ensureChatContextColumns() error {
+	return ensureColumns("chat_context", map[string]string{
+		"profile_hash": "ALTER TABLE chat_context ADD COLUMN profile_hash TEXT NOT NULL DEFAULT ''",
+		"profile_turn": "ALTER TABLE chat_context ADD COLUMN profile_turn INTEGER NOT NULL DEFAULT 0",
+		"turns":        "ALTER TABLE chat_context ADD COLUMN turns INTEGER NOT NULL DEFAULT 0",
+		"sent":         "ALTER TABLE chat_context ADD COLUMN sent TEXT NOT NULL DEFAULT ''",
+		"used":         "ALTER TABLE chat_context ADD COLUMN used TEXT NOT NULL DEFAULT ''",
+		// The last message memory has read in the background.
+		"read_to": "ALTER TABLE chat_context ADD COLUMN read_to INTEGER NOT NULL DEFAULT 0",
+	})
+}
+
+// ensureMemoryColumns adds the note a proposal would replace.
+// ensureReminderColumns adds a reminder's Outlook event: the user's choice
+// (add, skip, or gone when they deleted the event in Outlook), the event KWA
+// made, what it last wrote to it, and why the last try failed.
+func ensureReminderColumns() error {
+	return ensureColumns("reminders", map[string]string{
+		"outlook":        "ALTER TABLE reminders ADD COLUMN outlook TEXT NOT NULL DEFAULT ''",
+		"outlook_event":  "ALTER TABLE reminders ADD COLUMN outlook_event TEXT NOT NULL DEFAULT ''",
+		"outlook_synced": "ALTER TABLE reminders ADD COLUMN outlook_synced TEXT NOT NULL DEFAULT ''",
+		"outlook_error":  "ALTER TABLE reminders ADD COLUMN outlook_error TEXT NOT NULL DEFAULT ''",
+	})
+}
+
+func ensureMemoryColumns() error {
+	if err := ensureColumns("memory_entries", map[string]string{
+		"replaces": "ALTER TABLE memory_entries ADD COLUMN replaces INTEGER NOT NULL DEFAULT 0",
+		"scope":    "ALTER TABLE memory_entries ADD COLUMN scope TEXT NOT NULL DEFAULT ''",
+		"internal": "ALTER TABLE memory_entries ADD COLUMN internal INTEGER NOT NULL DEFAULT 0",
+	}); err != nil {
+		return err
+	}
+	return ensureColumns("memory_history", map[string]string{
+		"batch": "ALTER TABLE memory_history ADD COLUMN batch TEXT NOT NULL DEFAULT ''",
 	})
 }
 

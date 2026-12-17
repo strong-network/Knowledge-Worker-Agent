@@ -35,6 +35,8 @@ export const useProvidersStore = defineStore('providers', () => {
   // The server-resolved Default/Thinking nominations. Empty in built-in mode,
   // where the Claude heuristic in utils/models.ts takes over.
   const presets = computed(() => registry.value.presets || {})
+  // The model the server runs for a chat with no model of its own.
+  const serverDefault = computed(() => registry.value.defaultModel || '')
 
   function byId(id: string): ModelProvider | undefined {
     return registry.value.providers.find(p => p.id === id)
@@ -121,6 +123,7 @@ export const useProvidersStore = defineStore('providers', () => {
     mode,
     fallbackReason,
     presets,
+    serverDefault,
     authenticated,
     usable,
     unreachable,

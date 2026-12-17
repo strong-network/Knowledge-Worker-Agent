@@ -1,7 +1,8 @@
 // Copyright 2026 Citrix Systems, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package workspaceapps talks to the workspace sidecar's Workspace App routes.
+// Package workspaceapps talks to the workspace sidecar's routes that act as the
+// owner: Workspace Apps, project members and the owner's notifications.
 // Unlike the heartbeat, which the sidecar signs itself, these routes
 // forward the caller's workspace token, so every call carries the owner's token
 // taken from the owner's own request. The token is never stored or logged.
@@ -166,6 +167,65 @@ func idStrings(ids []uint64) []string {
 		out = append(out, strconv.FormatUint(id, 10))
 	}
 	return out
+}
+
+// Notification is one of the owner's notifications, as the console's bell
+// shows them. Type is the platform's name for it, such as
+// NEW_IMAGE_VERSION_AVAILABLE; Resource names what it's about, such as the
+// image tag.
+type Notification struct {
+	ID          uint64
+	Type        string
+	Time        time.Time
+	WorkspaceID uint64
+	ProjectID   uint64
+	Resource    string
+}
+
+// UnseenNotifications returns the owner's notifications not yet read in the
+// console, for all their workspaces (GET /internal/v1/notifications). It marks
+// none of them read.
+func UnseenNotifications(ctx context.Context, token string) ([]Notification, error) {
+	var out struct {
+		List []struct {
+			ID           uint64Str `json:"notificationId"`
+			Type         enumName  `json:"notificationType"`
+			Timestamp    time.Time `json:"timestamp"`
+			WorkspaceID  uint64Str `json:"workspaceId"`
+			ProjectID    uint64Str `json:"projectId"`
+			ResourceName string    `json:"resourceName"`
+		} `json:"list"`
+	}
+	if err := call(ctx, http.MethodGet, "/internal/v1/notifications", token, nil, &out); err != nil {
+		return nil, err
+	}
+	list := make([]Notification, 0, len(out.List))
+	for _, n := range out.List {
+		list = append(list, Notification{
+			ID: uint64(n.ID), Type: string(n.Type), Time: n.Timestamp,
+			WorkspaceID: uint64(n.WorkspaceID), ProjectID: uint64(n.ProjectID), Resource: n.ResourceName,
+		})
+	}
+	return list, nil
+}
+
+// notificationTypes names the platform's notification numbers this package's
+// callers look for, for a gateway that writes enums as numbers.
+var notificationTypes = map[string]string{
+	"8":  "NEW_IMAGE_VERSION_AVAILABLE",
+	"34": "WORKSPACE_UPDATE_AVAILABLE",
+}
+
+// enumName is a proto3 JSON enum: its name, or its number.
+type enumName string
+
+func (e *enumName) UnmarshalJSON(b []byte) error {
+	s := string(bytes.Trim(b, `"`))
+	if name, ok := notificationTypes[s]; ok {
+		s = name
+	}
+	*e = enumName(s)
+	return nil
 }
 
 func call(ctx context.Context, method, path, token string, body, into any) error {

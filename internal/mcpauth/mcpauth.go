@@ -461,9 +461,23 @@ func RefreshAllStatuses() {
 func Logout(server string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
-	if entra.Has(server) {
-		if err := entra.Forget(server); err != nil {
-			log.Printf("[ERROR] mcpauth: forget the Microsoft sign-in of %q: %v", server, err)
+	// A Microsoft sign-in is shared by every connector of its app: signing out
+	// of one signs out of them all.
+	shared, ferr := entra.SignOut(server)
+	if ferr != nil {
+		log.Printf("[ERROR] mcpauth: forget the Microsoft sign-in of %q: %v", server, ferr)
+	}
+	for _, other := range shared {
+		if strings.EqualFold(other, strings.TrimSpace(server)) {
+			continue
+		}
+		if err := signOutConnector(ctx, other); err != nil {
+			log.Printf("[ERROR] mcpauth: sign %q out: %v", other, err)
+			continue
+		}
+		db.SetMcpStatus(other, false)
+		if _, derr := mcp.SetEnabled(other, false); derr != nil {
+			log.Printf("[ERROR] mcpauth: could not disable %q after sign-out: %v", other, derr)
 		}
 	}
 	err := signOutConnector(ctx, server)

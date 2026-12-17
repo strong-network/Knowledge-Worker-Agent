@@ -31,6 +31,10 @@ func signOutFor(id string) func() error {
 // handler and mirrored to the browser so the UI only offers the control when
 // it will work.
 func CanSignOut(p Provider) bool {
+	// A sign-in that can't be renewed is still one to remove.
+	if p.AuthType == AuthOIDC {
+		return p.SignIn != nil && oidcSignOutFn != nil
+	}
 	if !p.Authenticated {
 		return false
 	}
@@ -61,6 +65,8 @@ func HandleSignOut(w http.ResponseWriter, r *http.Request) {
 
 	var err error
 	switch {
+	case p.AuthType == AuthOIDC && oidcSignOutFn != nil:
+		err = oidcSignOutFn(p.ID)
 	case signOutFor(p.ID) != nil:
 		err = signOutFor(p.ID)()
 	case p.AuthType == AuthUserKey && keyStore.Remove != nil:

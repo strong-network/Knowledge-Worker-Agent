@@ -37,12 +37,17 @@ func FetchModelsFor(provider string) ([]string, error) {
 	}
 	mine := []string{}
 	for _, m := range parseModels(string(out)) {
-		if strings.HasPrefix(m, provider+"/") {
+		if strings.HasPrefix(m, provider+"/") && !unoffered[m] {
 			mine = append(mine, m)
 		}
 	}
 	return mine, nil
 }
+
+// unoffered are models KWA leaves out of its list. Copilot Auto has Copilot
+// choose the model for each session, and its variants are cost tiers, not the
+// reasoning levels the model selector offers.
+var unoffered = map[string]bool{"github-copilot/auto": true}
 
 // describeFailure turns an `opencode models` failure into something a boot log
 // can be diagnosed from.

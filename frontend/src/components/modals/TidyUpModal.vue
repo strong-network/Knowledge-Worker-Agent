@@ -5,6 +5,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useUiStore } from '../../stores/ui'
 import { useSessionsStore } from '../../stores/sessions'
+import { useMemoryStore } from '../../stores/memory'
 import {
   fetchTidyReview, cleanupTidyItems, snoozeTidyChats,
   type TidyChat, type TidyOrphan,
@@ -119,6 +120,13 @@ const selectedBytes = computed(() =>
 // Called out separately in the confirmation. Deleting something you marked as
 // important is the one mistake here worth interrupting for.
 const selectedStarred = computed(() => selectedChats.value.filter(c => c.starred).length)
+// Tidying up leaves memory alone; said when the chats taught KWA something.
+const memory = useMemoryStore()
+const selectedLearned = computed(() => {
+  const ids = new Set(selectedChats.value.map(c => c.id))
+  return memory.notes.some(n => n.origin === 'agent' && n.session_id && ids.has(n.session_id) &&
+    (n.state === 'active' || n.state === 'proposed'))
+})
 
 const nothingToReview = computed(() =>
   !loading.value && !error.value && chats.value.length === 0 && orphans.value.length === 0,
@@ -329,6 +337,7 @@ onMounted(load)
         <span v-if="selectedStarred" class="tidy-confirm-starred">
           ★ Includes {{ selectedStarred }} starred chat{{ selectedStarred === 1 ? '' : 's' }}.
         </span>
+        <span v-if="selectedLearned">What KWA learned in them stays in your memory.</span>
       </div>
     </template>
 

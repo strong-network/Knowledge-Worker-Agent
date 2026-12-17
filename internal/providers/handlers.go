@@ -39,6 +39,14 @@ var resolvedPresetsFn func() map[string]string
 // to the browser.
 func SetResolvedPresets(fn func() map[string]string) { resolvedPresetsFn = fn }
 
+// serverDefaultFn returns the model a chat with no model of its own runs.
+// Injected at startup for the same reason as resolvedPresetsFn.
+var serverDefaultFn func() string
+
+// SetServerDefault installs the source of the server's default model served to
+// the browser.
+func SetServerDefault(fn func() string) { serverDefaultFn = fn }
+
 // listResponse is the /api/providers payload: the registry plus the resolved
 // presets.
 //
@@ -54,6 +62,12 @@ type listResponse struct {
 	// and the browser falls back to its own Claude heuristic — which is what
 	// always happens in built-in mode.
 	Presets map[string]string `json:"presets"`
+	// DefaultModel is the model a chat with no model of its own runs, or ""
+	// before models are discovered. The server prefers the first signed-in
+	// provider's models, which the browser's heuristic can't know, so the
+	// composer arms and names this one for Default. It's kept apart from
+	// Presets, which says only what the central configuration chose.
+	DefaultModel string `json:"defaultModel"`
 }
 
 // HandleList serves GET /api/providers — the registry for the active mode.
@@ -68,7 +82,11 @@ func HandleList(w http.ResponseWriter, r *http.Request) {
 			presets = p
 		}
 	}
-	writeJSON(w, http.StatusOK, listResponse{Registry: Resolve(), Presets: presets})
+	defaultModel := ""
+	if serverDefaultFn != nil {
+		defaultModel = serverDefaultFn()
+	}
+	writeJSON(w, http.StatusOK, listResponse{Registry: Resolve(), Presets: presets, DefaultModel: defaultModel})
 }
 
 // HandleSetKey serves POST /api/providers/{id}/key for a user-key provider.

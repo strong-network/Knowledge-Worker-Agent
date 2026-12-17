@@ -79,15 +79,12 @@ func TestCodeModeSingleCallCarriesOutput(t *testing.T) {
 
 func TestCodeModeFailedCalls(t *testing.T) {
 	calls := `{"tool":"search","status":"completed","input":{"query":"jira"}},` +
-		`{"tool":"atlassian.getJiraIssue","status":"error","input":{"issueIdOrKey":"PLAT-1"}}`
+		`{"tool":"atlassian.getJiraIssue","status":"error","input":{"issueIdOrKey":"EXAMPLE-1"}}`
 	ev := ParseOpencodeJSONL(codeModeLine(calls, `"ToolFailure: issue not found"`, true))
-	if len(ev.Calls) != 2 {
-		t.Fatalf("calls = %d", len(ev.Calls))
+	if len(ev.Calls) != 1 {
+		t.Fatalf("calls = %d, want the failed call's row only", len(ev.Calls))
 	}
-	if ev.Calls[0].Tool != "search" || !ev.Calls[0].Success {
-		t.Errorf("search row = %+v", ev.Calls[0])
-	}
-	failed := ev.Calls[1]
+	failed := ev.Calls[0]
 	if failed.Kind != "tool_done" || failed.Success || failed.Output != "ToolFailure: issue not found" {
 		t.Errorf("failed row = %+v", failed)
 	}
@@ -113,6 +110,33 @@ func TestCodeModeProgramWithoutCalls(t *testing.T) {
 	failed := ParseOpencodeJSONL(codeModeLine("", `"ReferenceError: Unknown identifier 'require'."`, true))
 	if failed.Success {
 		t.Error("a failed program is shown as a success")
+	}
+}
+
+// Looking up connector tools gets no row of its own: the call that follows
+// says more. A lookup that failed, or a program that failed after one, still
+// shows.
+func TestCodeModeLeavesOutToolSearches(t *testing.T) {
+	search := `{"tool":"search","status":"completed","input":{"query":"echo"}}`
+
+	ev := ParseOpencodeJSONL(codeModeLine(search+`,{"tool":"spike.echo","status":"completed","input":{"text":"abc"}}`, `"abc"`, false))
+	if len(ev.Calls) != 1 || ev.Calls[0].Tool != "spike_echo" || ev.Calls[0].Output != "abc" {
+		t.Errorf("search then a call: %+v, want the call's row with the program's output", ev.Calls)
+	}
+
+	only := ParseOpencodeJSONL(codeModeLine(search, `"{\"items\":[]}"`, false))
+	if only.Calls == nil || len(only.Calls) != 0 {
+		t.Errorf("a program that only searched: %+v, want no rows", only.Calls)
+	}
+
+	broken := ParseOpencodeJSONL(codeModeLine(search, `"TypeError: x is undefined"`, true))
+	if broken.Calls != nil || broken.Success {
+		t.Errorf("a program that failed after a search: %+v, want the program's own failed row", broken)
+	}
+
+	failed := ParseOpencodeJSONL(codeModeLine(`{"tool":"search","status":"error"}`, `"search failed"`, true))
+	if len(failed.Calls) != 1 || failed.Calls[0].Tool != "search" || failed.Calls[0].Success {
+		t.Errorf("a failed search: %+v, want its row", failed.Calls)
 	}
 }
 
@@ -147,7 +171,8 @@ func TestStripSystemReminders(t *testing.T) {
 }
 
 // The stream shows a program's calls as rows of their own, each with its
-// tool_call, and never the program itself.
+// tool_call, and never the program itself; a program that only looked up
+// tools shows nothing.
 func TestRunStreamExpandsCodeMode(t *testing.T) {
 	tmp := t.TempDir()
 	if err := db.Init(filepath.Join(tmp, "test.db")); err != nil {
@@ -159,7 +184,8 @@ func TestRunStreamExpandsCodeMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(tmp, "out.jsonl")
-	if err := os.WriteFile(out, []byte(codeModeTwoConnectors+"\n"), 0o644); err != nil {
+	searchOnly := codeModeLine(`{"tool":"search","status":"completed","input":{"query":"docs"}}`, `"{\"items\":[]}"`, false)
+	if err := os.WriteFile(out, []byte(searchOnly+"\n"+codeModeTwoConnectors+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(tmp, "opencode")
@@ -206,5 +232,89 @@ func TestRunStreamExpandsCodeMode(t *testing.T) {
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A call an Access setting refuses shows as blocked, with where to allow it:
+// a policy's refusal is among the program's calls, and a hidden tool only in
+// its output. Other unknown tools, and other failures, aren't blocked.
+func TestCodeModeCallsAnAccessSettingRefused(t *testing.T) {
+	old := AccessHint
+	AccessHint = func(server, tool string) string {
+		if server == "m365-mail" && (tool == "SendMail" || tool == "DeleteMessage") {
+			return "Turned off in Connectors > Mail > Access."
+		}
+		return ""
+	}
+	t.Cleanup(func() { AccessHint = old })
+
+	calls := `{"tool":"m365-mail.GetMessage","status":"completed"},{"tool":"m365-mail.SendMail","status":"error"},{"tool":"atlassian.getJiraIssue","status":"error"}`
+	output := `"[\"fulfilled\",\"rejected: Blocked by configuration policy\",\"rejected: not found\",` +
+		`\"rejected: Unknown tool 'm365-mail.DeleteMessage'. Did you mean ...\",\"rejected: Unknown tool 'm365-mail.MadeUp'\"]"`
+	ev := ParseOpencodeJSONL(codeModeLine(calls, output, false))
+	got := map[string]string{}
+	for _, c := range ev.Calls {
+		got[c.Tool] = c.Kind + "|" + c.Hint
+	}
+	want := map[string]string{
+		"m365-mail_GetMessage":    "tool_done|",
+		"m365-mail_SendMail":      "tool_blocked|Turned off in Connectors > Mail > Access.",
+		"atlassian_getJiraIssue":  "tool_blocked|", // the program's output says a call was blocked by policy
+		"m365-mail_DeleteMessage": "tool_blocked|Turned off in Connectors > Mail > Access.",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("rows %v", got)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: %q, want %q", k, got[k], v)
+		}
+	}
+
+	// A program whose only call was to a hidden tool is that call's row.
+	only := ParseOpencodeJSONL(codeModeLine(``, `"Error: Unknown tool 'm365-mail.SendMail'."`, true))
+	if len(only.Calls) != 1 || only.Calls[0].Kind != "tool_blocked" || only.Calls[0].Tool != "m365-mail_SendMail" {
+		t.Errorf("hidden call alone: %+v", only.Calls)
+	}
+}
+
+// issuerMismatch is how opencode reports a call a Microsoft server refused.
+const issuerMismatch = `MCP tool "copilot_chat" on server "m365-copilot" failed: Issuer mismatch in authorization server metadata ` +
+	`(RFC 8414 §3.3): expected "https://login.microsoftonline.com/organizations/v2.0", received "https://login.microsoftonline.com/{tenantid}/v2.0"`
+
+// A failed call that opencode reports as an issuer mismatch carries why
+// Microsoft refused it, for a connector KWA keeps the sign-in for. Other
+// failures, other connectors and calls that worked carry nothing.
+func TestMicrosoftRefusalExplainsTheCall(t *testing.T) {
+	stubMcpServers(t, []string{"m365-copilot", "atlassian", "other-ms"}, nil)
+	old := MicrosoftRefusal
+	MicrosoftRefusal = func(server string) string {
+		if server == "m365-copilot" {
+			return "Microsoft blocked this request."
+		}
+		return ""
+	}
+	t.Cleanup(func() { MicrosoftRefusal = old })
+
+	_, frames := runTurn(t, []*Event{
+		{Kind: "tool_done", CallID: "c1", Tool: "m365-copilot_copilot_chat", Output: issuerMismatch},
+		{Kind: "tool_done", CallID: "c2", Tool: "m365-copilot_copilot_chat", Output: "rate limited"},
+		{Kind: "tool_done", CallID: "c3", Tool: "m365-copilot_copilot_chat", Success: true, Output: issuerMismatch},
+		{Kind: "tool_done", CallID: "c4", Tool: "atlassian_getJiraIssue", Output: issuerMismatch},
+		{Kind: "tool_done", CallID: "c5", Tool: "other-ms_search", Output: issuerMismatch},
+		{Kind: "tool_done", CallID: "c6", Tool: "read", Output: issuerMismatch},
+		{Kind: "tool_done", CallID: "c7", Tool: "m365-copilot_copilot_chat", Output: "fetch https://login.microsoftonline.com/x: timeout"},
+	}, nil)
+	got := map[string]string{}
+	for _, f := range frames {
+		if f["type"] == "tool_done" {
+			got[f["call_id"].(string)], _ = f["hint"].(string)
+		}
+	}
+	want := map[string]string{"c1": "Microsoft blocked this request.", "c2": "", "c3": "", "c4": "", "c5": "", "c6": "", "c7": ""}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("%s: hint %q, want %q", id, got[id], w)
+		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/config"
@@ -37,15 +38,28 @@ type ActiveProcess struct {
 	mu    sync.Mutex
 }
 
+// killGrace is how long `opencode run` has to end after a SIGTERM before it is
+// killed.
+var killGrace = 5 * time.Second
+
+// Kill stops the turn. `opencode run` gets a SIGTERM first: it then cancels
+// its session and the background jobs the turn waits for, which a SIGKILL
+// would leave running in opencode's server.
 func (p *ActiveProcess) Kill() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.Abort != nil {
 		p.Abort()
 	}
-	if p.Cmd != nil && p.Cmd.Process != nil {
-		p.Cmd.Process.Kill()
+	if p.Cmd == nil || p.Cmd.Process == nil {
+		return
 	}
+	proc := p.Cmd.Process
+	if err := proc.Signal(syscall.SIGTERM); err != nil {
+		_ = proc.Kill()
+		return
+	}
+	time.AfterFunc(killGrace, func() { _ = proc.Kill() })
 }
 
 // Procs stores active processes keyed by session ID.
@@ -143,6 +157,7 @@ type Event struct {
 	Args          map[string]any  `json:"args,omitempty"`
 	Success       bool            `json:"success,omitempty"`
 	Output        string          `json:"output,omitempty"`
+	Hint          string          `json:"hint,omitempty"` // where a call an Access setting refused can be allowed, or why Microsoft refused one
 	Question      string          `json:"question,omitempty"`
 	Choices       []string        `json:"choices,omitempty"`
 	Questions     []AskedQuestion `json:"questions,omitempty"`
@@ -165,8 +180,11 @@ type Event struct {
 
 	// Calls are the rows that stand in for an opencode 2.x Code Mode program,
 	// one per tool it called (see codemode.go). When set, they are emitted
-	// instead of the event itself.
+	// instead of the event itself; an empty list emits nothing.
 	Calls []*Event `json:"-"`
+
+	// Jobs are the background jobs a background_wait event waits for.
+	Jobs []BackgroundJob `json:"jobs,omitempty"`
 }
 
 // ParseOpencodeJSONL parses a single JSONL line from opencode run --format json.
@@ -271,6 +289,11 @@ func ParseOpencodeJSONL(line string) *Event {
 			msg = "opencode returned an error event"
 		}
 		return &Event{Kind: "error", Text: msg, SessionID: strOr(obj, "sessionID", "sessionId", "session_id")}
+
+	case "background_wait":
+		// The turn's reply is done, and `opencode run` waits for the jobs it
+		// started before the model answers their results (see background.go).
+		return &Event{Kind: "background_wait", Jobs: backgroundJobs(obj), SessionID: strOr(obj, "sessionID", "sessionId", "session_id")}
 	}
 	return nil
 }
@@ -288,6 +311,8 @@ func isPermissionDenied(msg string) bool {
 	case strings.Contains(low, "permission denied"):
 		return true
 	case strings.Contains(low, "permission to use") && strings.Contains(low, "reject"):
+		return true
+	case strings.Contains(low, "blocked by configuration policy"):
 		return true
 	default:
 		return false
@@ -371,8 +396,24 @@ func runOpencodeStream(sessionID, prompt string, cfg config.SessionConfig, force
 	}
 
 	opencodeSession, fork := resumeOrFork(sessionID, cfg)
+	cwd := cfg.Workdir
+	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
+		cwd = config.Workspace
+	}
+	opencodeSession, fork, err := prepareSession(sessionID, opencodeSession, fork, cwd, cfg.Unattended, author.guestName() != "")
+	if err != nil {
+		log.Printf("[opencode-v2] session=%s: %v", sessionID, err)
+		ch <- &Event{Kind: "error", Text: "This message wasn't sent: the chat's settings couldn't be applied. Try again in a moment."}
+		close(ch)
+		return ch, nil
+	}
 	typed := prompt
-	prompt = config.PromptWithSessionPreambleAs(prompt, cfg, author.guestName(), forced...)
+	resumes := opencodeSession
+	if fork {
+		resumes = ""
+	}
+	extra := TurnContext(sessionID, resumes, typed, cfg, author.guestName() != "", db.IsSessionShared(sessionID))
+	prompt = config.PromptWithContext(prompt, cfg, author.guestName(), extra, forced...)
 	// opencode fails a turn whose model doesn't offer the reasoning level
 	// asked for, so the turn goes on without it.
 	if effort := strings.TrimSpace(cfg.ReasoningEffort); effort != "" {
@@ -386,11 +427,6 @@ func runOpencodeStream(sessionID, prompt string, cfg config.SessionConfig, force
 	args := config.BuildOpencodeArgs(prompt, opencodeSession, cfg)
 	if fork {
 		args = config.WithFork(args)
-	}
-
-	cwd := cfg.Workdir
-	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-		cwd = config.Workspace
 	}
 
 	log.Printf("[DEBUG] session=%s opencode_resume=%q cwd=%s cmd=%s %s",
@@ -467,9 +503,14 @@ func runOpencodeStream(sessionID, prompt string, cfg config.SessionConfig, force
 		NewSession:  opencodeSession == "" && !fork,
 	})
 
+	clearDir := setTurnDir(sessionID, cwd)
+	waits := newWaitBudget(sessionID, cfg.Unattended)
 	go func() {
 		defer func() {
-			Procs.Delete(sessionID)
+			waits.stop()
+			clearDir()
+			// Only this turn's process: after a stop, the next turn's may be there already.
+			Procs.CompareAndDelete(sessionID, proc)
 			cmd.Process.Kill()
 			cmd.Wait()
 			close(ch)
@@ -531,7 +572,7 @@ func runOpencodeStream(sessionID, prompt string, cfg config.SessionConfig, force
 			if asked && event.Kind != "step_finish" {
 				return
 			}
-			if len(event.Calls) > 0 {
+			if event.Calls != nil {
 				for _, call := range event.Calls {
 					emit(call)
 				}
@@ -544,6 +585,12 @@ func runOpencodeStream(sessionID, prompt string, cfg config.SessionConfig, force
 			if event.SessionID != "" {
 				lastSessionID = event.SessionID
 				turnSession.Store(event.SessionID)
+			}
+			switch event.Kind {
+			case "background_wait":
+				waits.start(event.Jobs)
+			case "step":
+				waits.stop()
 			}
 			if event.Kind == "chunk" && strings.TrimSpace(event.Text) != "" {
 				sawAssistantOutput = true

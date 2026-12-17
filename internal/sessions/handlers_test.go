@@ -512,6 +512,26 @@ func TestHandleDeleteSession_RemovesAutoWorkdir(t *testing.T) {
 	}
 }
 
+// What memory learned in a chat goes with it only when the user says so.
+func TestHandleDeleteSession_ForgetsMemoryOnlyWhenAsked(t *testing.T) {
+	setupTestDB(t)
+	config.Workspace = t.TempDir()
+	var forgot []string
+	ForgetMemory = func(sid string) { forgot = append(forgot, sid) }
+	t.Cleanup(func() { ForgetMemory = func(string) {} })
+
+	kept, _ := newChatWithAutoWorkdir(t)
+	deleteSession(t, kept)
+	gone, _ := newChatWithAutoWorkdir(t)
+	req := httptest.NewRequest("DELETE", "/api/sessions/"+gone+"?memory=forget", nil)
+	req.SetPathValue("session_id", gone)
+	HandleDeleteSession(httptest.NewRecorder(), req)
+
+	if len(forgot) != 1 || forgot[0] != gone {
+		t.Errorf("forgot memory of %v, want only %s", forgot, gone)
+	}
+}
+
 // The mirror image, and the more important half: a directory the user chose is
 // theirs. Deleting the chat that pointed at it must not touch it.
 func TestHandleDeleteSession_KeepsUserChosenWorkdir(t *testing.T) {

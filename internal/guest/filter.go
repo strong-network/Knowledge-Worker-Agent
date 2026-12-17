@@ -35,6 +35,9 @@ func Frame(ev map[string]any) (map[string]any, bool) {
 		return map[string]any{"type": "waiting_on_owner", "reason": "connector"}, true
 	case "error":
 		return map[string]any{"type": "error", "message": errorForGuests}, true
+	case "background_wait":
+		// Its jobs' titles are commands, which guests don't see.
+		return nil, false
 	default: // usage, and anything not decided on
 		return nil, false
 	}
