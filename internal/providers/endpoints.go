@@ -418,18 +418,14 @@ func expandEnv(s string) string {
 // reachability check can call the address opencode will. Both are empty when
 // the configuration sets none.
 func RequestConfig(providerID string) (baseURL string, headers map[string]string) {
-	opts, _ := configuredBlock(providerID)["options"].(map[string]any)
-	if s, ok := opts["baseURL"].(string); ok {
-		baseURL = expandEnv(s)
-	}
-	if h, ok := opts["headers"].(map[string]any); ok {
-		for k, v := range h {
-			if s, ok := v.(string); ok {
-				if headers == nil {
-					headers = map[string]string{}
-				}
-				headers[k] = expandEnv(s)
+	b := configuredBlock(providerID)
+	baseURL = expandEnv(b.baseURL())
+	for k, v := range b.headers() {
+		if s, ok := v.(string); ok {
+			if headers == nil {
+				headers = map[string]string{}
 			}
+			headers[k] = expandEnv(s)
 		}
 	}
 	return baseURL, headers

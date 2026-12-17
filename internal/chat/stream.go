@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/config"
 	"github.com/strong-network/Knowledge-Worker-Agent/internal/db"
@@ -163,8 +165,34 @@ func StartChatStream(sessionID, prompt string, cfg config.SessionConfig, turn ..
 
 	events, _ := RunStream(sessionID, prompt, cfg, t)
 
-	go runDispatcher(sessionID, cfg, events, s)
+	settled := make(chan struct{})
+	settling.Store(sessionID, settled)
+	go func() {
+		runDispatcher(sessionID, cfg, events, s)
+		settling.CompareAndDelete(sessionID, settled)
+		close(settled)
+	}()
 	return s
+}
+
+// settling holds, per session, a channel closed once the session's latest turn
+// has saved its reply. A stopped turn ends when `opencode run` has handled its
+// SIGTERM, up to killGrace later; a prompt sent meanwhile waits for it, so the
+// reply is saved before the new prompt and the old turn's process is gone.
+var settling sync.Map // map[string]chan struct{}
+
+// waitForLastTurn waits, a bounded time, until the session's latest turn has
+// saved its reply.
+func waitForLastTurn(sessionID string) {
+	v, ok := settling.Load(sessionID)
+	if !ok {
+		return
+	}
+	select {
+	case <-v.(chan struct{}):
+	case <-time.After(killGrace + 2*time.Second):
+		log.Printf("[chat] session=%s: the previous turn is still ending; starting the next one anyway", sessionID)
+	}
 }
 
 // runDispatcher reads parsed events, persists durable state, and appends
@@ -186,6 +214,14 @@ func runDispatcher(sessionID string, cfg config.SessionConfig, events <-chan *Ev
 
 	var fullResponse strings.Builder
 	toolCallCount := 0
+	// The tools the turn used, kept with it: memory reads a reply only after
+	// a turn that used none that could bring in outside content.
+	turnTools := map[string]bool{}
+	usedTool := func(name string) {
+		if name != "" {
+			turnTools[name] = true
+		}
+	}
 	tokensOutAccum := 0
 	sawQuestion := false
 	sawError := false
@@ -261,6 +297,7 @@ func runDispatcher(sessionID string, cfg config.SessionConfig, events <-chan *Ev
 			}
 			pendingSeparator = true
 			mcpTools.annotate(event)
+			usedTool(event.Tool)
 			s.Append(map[string]any{
 				"type": "tool_call", "call_id": event.CallID,
 				"tool": event.Tool, "args": event.Args,
@@ -270,10 +307,14 @@ func runDispatcher(sessionID string, cfg config.SessionConfig, events <-chan *Ev
 		case "tool_done":
 			pendingSeparator = true
 			mcpTools.annotate(event)
+			usedTool(event.Tool)
+			if !event.Success && event.Hint == "" {
+				event.Hint = refusalHint(event.McpServer, event.Output)
+			}
 			s.Append(map[string]any{
 				"type": "tool_done", "call_id": event.CallID,
 				"tool": event.Tool, "success": event.Success, "output": event.Output,
-				"mcp_server": event.McpServer,
+				"mcp_server": event.McpServer, "hint": event.Hint,
 			})
 
 		case "tool_blocked":
@@ -283,10 +324,11 @@ func runDispatcher(sessionID string, cfg config.SessionConfig, events <-chan *Ev
 			// "needs approval / denied" state. "output" carries the reason.
 			pendingSeparator = true
 			mcpTools.annotate(event)
+			usedTool(event.Tool)
 			s.Append(map[string]any{
 				"type": "tool_blocked", "call_id": event.CallID,
 				"tool": event.Tool, "args": event.Args, "reason": event.Output,
-				"mcp_server": event.McpServer,
+				"mcp_server": event.McpServer, "hint": event.Hint,
 			})
 
 		case "question":
@@ -316,6 +358,16 @@ func runDispatcher(sessionID string, cfg config.SessionConfig, events <-chan *Ev
 			// signal (and may show a short "Working…" label). No durable
 			// state to update.
 			s.Append(map[string]any{"type": "step"})
+
+		case "background_wait":
+			// The reply so far is done, and the turn waits for background
+			// jobs; the model's answer to their results is a new paragraph.
+			pendingSeparator = true
+			jobs := event.Jobs
+			if jobs == nil {
+				jobs = []BackgroundJob{}
+			}
+			s.Append(map[string]any{"type": "background_wait", "jobs": jobs})
 
 		case "result":
 			if event.SessionID != "" && !detached {
@@ -384,6 +436,14 @@ func runDispatcher(sessionID string, cfg config.SessionConfig, events <-chan *Ev
 	if fullResponse.Len() > 0 {
 		db.AddTurnMessage(sessionID, "assistant", fullResponse.String(), turnUsage, s.TurnID)
 	}
+	if s.TurnID != "" {
+		names := make([]string, 0, len(turnTools))
+		for n := range turnTools {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		db.RecordTurnTools(sessionID, s.TurnID, names)
+	}
 
 	// Durable file storage checkpoint. Back up the workspace to its durable
 	// remote at the end of the turn (after any agent file writes), so durable
@@ -414,25 +474,54 @@ func IsStreaming(sessionID string) bool {
 // its latest frame asks a question or a connector sign-in. A turn
 // that ended at the agent's questions waits until the next turn starts.
 func WaitingOnOwner(sessionID string) bool {
+	_, ok := WaitingFor(sessionID)
+	return ok
+}
+
+// OwnerWait is what a turn waits on the owner for: the agent's question, or
+// a connector's sign-in.
+type OwnerWait struct {
+	// Question is the agent's first question, on one line.
+	Question string
+	// SignIn is the connector to sign in to.
+	SignIn string
+}
+
+// maxWaitQuestion bounds the question the activity route repeats every poll.
+const maxWaitQuestion = 300
+
+// WaitingFor reports what the session's turn waits on the owner for, when
+// WaitingOnOwner would say it waits.
+func WaitingFor(sessionID string) (OwnerWait, bool) {
 	val, ok := Streams.Load(sessionID)
 	if !ok {
-		return false
+		return OwnerWait{}, false
 	}
 	s := val.(*Stream)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := len(s.log) - 1; i >= 0; i-- {
-		switch s.log[i]["type"] {
+		f := s.log[i]
+		switch f["type"] {
 		case "usage", "done", "title":
 			continue
 		case "question":
-			return true
+			q, _ := f["question"].(string)
+			if qs, _ := f["questions"].([]AskedQuestion); q == "" && len(qs) > 0 {
+				q = qs[0].Question
+			}
+			q = oneLine(q)
+			if r := []rune(q); len(r) > maxWaitQuestion {
+				q = string(r[:maxWaitQuestion-1]) + "…"
+			}
+			return OwnerWait{Question: q}, true
 		case "mcp_auth_required":
-			return !s.done
+			server, _ := f["server"].(string)
+			return OwnerWait{SignIn: server}, !s.done
 		}
-		return false
+		return OwnerWait{}, false
 	}
-	return false
+	return OwnerWait{}, false
 }
 
 // GetStream returns the active or recently-finished stream for the session,

@@ -5,8 +5,8 @@ package entra
 
 import (
 	"context"
-	"errors"
 	"log"
+	"sort"
 	"sync"
 	"time"
 )
@@ -37,85 +37,128 @@ func StartRefresher(busy func() bool) {
 	})
 }
 
+// retryFailed is how long a connector whose API Microsoft refused waits
+// before it's tried again: an administrator may approve it meanwhile.
+const retryFailed = 15 * time.Minute
+
 // restore gives opencode back a token it no longer holds, such as after its
 // database was replaced. A token about to expire is left to refreshDue.
 func restore(ctx context.Context) {
 	storeMu.Lock()
-	records, err := listLocked()
+	all, err := listLocked()
 	storeMu.Unlock()
 	if err != nil {
 		log.Printf("[entra] list sign-ins: %v", err)
 		return
 	}
-	for _, r := range records {
-		if r.Failed != "" || time.Until(r.ExpiresAt) < refreshBefore {
+	for _, s := range all {
+		if s.Failed != "" {
 			continue
 		}
-		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		if has, err := signedIn(cctx, r.Server); err == nil && !has {
-			if err := hand(cctx, r); err != nil {
-				log.Printf("[entra] %s: hand the token to opencode: %v", r.Server, err)
+		for name, c := range s.Connectors {
+			if c.Failed != "" || c.AccessToken == "" || time.Until(c.ExpiresAt) < refreshBefore {
+				continue
 			}
+			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			if has, err := signedIn(cctx, name); err == nil && !has {
+				if err := hand(cctx, name, s.ClientID, *c); err != nil {
+					log.Printf("[entra] %s: hand the token to opencode: %v", name, err)
+				}
+			}
+			cancel()
 		}
-		cancel()
 	}
 }
 
-// refreshDue refreshes each access token that expires within refreshBefore,
-// and hands the new one to opencode. While busy, it waits, until busyLimit.
+// refreshDue renews each access token that expires within refreshBefore, and
+// tries again each connector whose API was refused retryFailed ago, then hands
+// the new tokens to opencode. While busy, a renewal waits, until busyLimit.
 func refreshDue(ctx context.Context, now time.Time, busy func() bool) {
 	storeMu.Lock()
-	records, err := listLocked()
+	all, err := listLocked()
 	storeMu.Unlock()
 	if err != nil {
 		log.Printf("[entra] list sign-ins: %v", err)
 		return
 	}
-	for _, r := range records {
-		left := r.ExpiresAt.Sub(now)
-		if r.Failed != "" || left > refreshBefore {
-			continue
-		}
-		if left > busyLimit && busy != nil && busy() {
-			continue
-		}
-		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		if err := refreshOne(cctx, r.Server, now); err != nil {
-			log.Printf("[entra] %s: refresh: %v", r.Server, err)
-		}
-		cancel()
+	for _, s := range all {
+		refreshApp(ctx, s.app(), now, busy)
 	}
 }
 
-func refreshOne(ctx context.Context, server string, now time.Time) error {
+func refreshApp(ctx context.Context, app App, now time.Time, busy func() bool) {
+	type handoff struct {
+		name string
+		c    Connector
+	}
+	var hands []handoff
+	appMu.Lock()
 	storeMu.Lock()
-	defer storeMu.Unlock()
-	r, err := loadLocked(server)
-	if err != nil || r == nil || r.Failed != "" {
-		return err
+	s, err := loadLocked(app)
+	storeMu.Unlock()
+	if err != nil || s == nil || s.Failed != "" {
+		appMu.Unlock()
+		return
 	}
-	t, err := refresh(ctx, r.app(), r.RefreshToken, r.Scopes)
-	if err != nil {
-		var e *Error
-		if errors.As(err, &e) && e.Expired {
-			r.Failed = e.Error()
-			if serr := saveLocked(r); serr != nil {
-				return serr
-			}
+	names := make([]string, 0, len(s.Connectors))
+	for name := range s.Connectors {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	changed := false
+	for _, name := range names {
+		c := s.Connectors[name]
+		left := c.ExpiresAt.Sub(now)
+		due := c.Failed == "" && left <= refreshBefore
+		wait := retryFailed
+		if c.Unanswered {
+			wait = 0
 		}
-		return err
+		retry := c.Failed != "" && now.Sub(c.FailedAt) >= wait
+		if !due && !retry {
+			continue
+		}
+		if due && left > busyLimit && busy != nil && busy() {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := renew(cctx, s, name, Target{ServerURL: c.ServerURL, Scopes: c.Scopes}, now, false)
+		cancel()
+		changed = true
+		if err != nil {
+			log.Printf("[entra] %s: refresh: %v", name, err)
+			if s.Failed != "" {
+				break
+			}
+			continue
+		}
+		hands = append(hands, handoff{name, *c})
 	}
-	r.AccessToken = t.AccessToken
-	if t.RefreshToken != "" {
-		r.RefreshToken = t.RefreshToken
+	if changed {
+		storeMu.Lock()
+		err = saveLocked(s)
+		storeMu.Unlock()
 	}
-	r.ExpiresAt = t.expiresAt(now)
-	if err := saveLocked(r); err != nil {
-		return err
+	if err != nil {
+		appMu.Unlock()
+		log.Printf("[entra] save the sign-in of %s: %v", s.Account, err)
+		return
 	}
-	if err := hand(ctx, r); err != nil {
-		return err
+	// Under appMu, so a sign-out waits until opencode has the tokens, and then
+	// removes them.
+	var handed []string
+	for _, h := range hands {
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if err := hand(cctx, h.name, s.ClientID, h.c); err != nil {
+			log.Printf("[entra] %s: hand the token to opencode: %v", h.name, err)
+		} else {
+			log.Printf("[entra] %s: refreshed, valid until %s", h.name, h.c.ExpiresAt.Format(time.RFC3339))
+			handed = append(handed, h.name)
+		}
+		cancel()
 	}
-	log.Printf("[entra] %s: refreshed, valid until %s", r.Server, r.ExpiresAt.Format(time.RFC3339))
-	return nil
+	appMu.Unlock()
+	for _, name := range handed {
+		tokenChanged(name)
+	}
 }

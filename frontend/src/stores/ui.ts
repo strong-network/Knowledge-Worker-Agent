@@ -4,6 +4,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { fetchTidyCount } from '../api'
+import { startsOnToday } from '../utils/savedTabs'
 
 const FILE_PANEL_WIDTH_KEY = 'filePanelWidth'
 const FILE_PANEL_READING_WIDTH_KEY = 'filePanelReadingWidth'
@@ -43,10 +44,13 @@ export const useUiStore = defineStore('ui', () => {
   const sidebarOpen = ref(false)
   const activeModal = ref<string | null>(null)
 
-  // Projects: which top-level view is showing. 'chat' is the normal chat surface;
-  // 'project' shows the ProjectView for activeProjectId. This app has no
-  // router, so navigation is a simple reactive view switch.
-  const activeView = ref<'chat' | 'project' | 'scheduled' | 'artifacts' | 'search'>('chat')
+  // Which top-level view is showing. 'chat' is the normal chat surface;
+  // 'project' shows the ProjectView for activeProjectId; 'today' is the Today
+  // page, the first tab. This app has no router, so navigation is a simple
+  // reactive view switch.
+  const activeView = ref<'today' | 'chat' | 'project' | 'scheduled' | 'artifacts' | 'search'>(
+    startsOnToday() ? 'today' : 'chat',
+  )
   const activeProjectId = ref<string | null>(null)
 
   // Scheduled tasks: which scheduled task the editor modal is editing (null = creating a
@@ -313,6 +317,13 @@ export const useUiStore = defineStore('ui', () => {
   function showChat() {
     activeView.value = 'chat'
   }
+  function openToday() {
+    activeView.value = 'today'
+  }
+
+  // A chat whose draft the composer sends once it shows: Today's Start a new
+  // chat box, which goes through the composer's own send.
+  const sendOnOpen = ref<string | null>(null)
 
   // openScheduled shows the scheduled-tasks view.
   function openScheduled() {
@@ -337,7 +348,7 @@ export const useUiStore = defineStore('ui', () => {
 
   return {
     theme, sidebarOpen, activeModal,
-    activeView, activeProjectId, openProject, showChat,
+    activeView, activeProjectId, openProject, showChat, openToday, sendOnOpen,
     editingScheduledTaskId, openScheduled, openScheduledTaskEditor, openArtifacts, openSearch,
     sidebarCollapsed, sidebarWidth, setSidebarWidth,
     filePanelWidth, filePanelCollapsed, filePanelManualCollapse,

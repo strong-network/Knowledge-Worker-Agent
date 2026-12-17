@@ -7,7 +7,8 @@
 // A ```mermaid block is drawn as a diagram and a ```svg block as an image,
 // each with Copy source and Download. Images resolve against the chat's
 // folder; one outside it isn't shown, and one from the web shows only when
-// the user asks, since loading it tells that server the chat was read.
+// the user asks, since loading it tells that server the chat was read. A
+// video or audio file embedded as an image plays in place, with Download.
 //
 // A link to a file in the chat's folder opens it beside the chat. So does
 // inline code naming one, such as `report.md`, once a listing of its folder
@@ -22,6 +23,7 @@ import DOMPurify from 'dompurify'
 import type { FileEntry } from '../api'
 import { renderMarkdown } from '../composables/useMarkdown'
 import { triggerDownload } from './download'
+import { mediaKind, type MediaKind } from './media'
 
 // How a reply reaches the chat's files: the owner by absolute path under the
 // chat's folder, a guest by path inside it.
@@ -127,17 +129,26 @@ function placeImage(img: HTMLImageElement, files: ChatFiles | undefined) {
     img.replaceWith(b)
     return
   }
+  const media = mediaKind(src)
   const path = files ? folderPath(src, files.root) : null
   if (path === null) {
-    img.replaceWith(el('span', 'kwa-image-note', `Image not shown: ${src || alt} isn't in this chat's folder.`))
+    const what = media === 'video' ? 'Video' : media === 'audio' ? 'Audio' : 'Image'
+    img.replaceWith(el('span', 'kwa-image-note', `${what} not shown: ${src || alt} isn't in this chat's folder.`))
     return
   }
-  const shown = document.createElement('img')
-  shown.src = files!.rawUrl(path)
-  shown.alt = alt
+  let shown: HTMLElement
+  if (media) {
+    shown = player(img.ownerDocument, media, files!.rawUrl(path), alt)
+  } else {
+    const i = document.createElement('img')
+    i.src = files!.rawUrl(path)
+    i.alt = alt
+    shown = i
+  }
   if (img.title) shown.title = img.title
-  const box = el('span', 'kwa-file-image')
+  const box = el('span', media ? 'kwa-file-media' : 'kwa-file-image')
   box.dataset.path = src
+  if (media) box.dataset.kind = media
   box.append(shown)
   // A link around the image already leads somewhere; a button inside it can't.
   if (!img.closest('a')) {
@@ -148,6 +159,47 @@ function placeImage(img: HTMLImageElement, files: ChatFiles | undefined) {
     box.append(bar)
   }
   img.replaceWith(box)
+}
+
+// A player for a video or audio file, made in the reply's own document, which
+// loads nothing: it starts loading once the reply is in the page, and then
+// only the file's header until it's played. Download beside it is the one way
+// to save the file.
+function player(doc: Document, kind: MediaKind, src: string, label: string): HTMLElement {
+  const m = doc.createElement(kind)
+  m.setAttribute('src', src)
+  m.setAttribute('controls', '')
+  m.setAttribute('controlslist', 'nodownload')
+  m.setAttribute('preload', 'metadata')
+  if (kind === 'video') m.setAttribute('playsinline', '')
+  if (label) m.setAttribute('aria-label', label)
+  return m
+}
+
+// A player that can't play says why. A file that isn't there goes, as a
+// missing image does; one the browser can't play keeps its Download.
+function watchPlayer(m: HTMLMediaElement) {
+  m.dataset.watched = '1'
+  const failed = async () => {
+    const code = m.error?.code
+    if (code !== MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED && code !== MediaError.MEDIA_ERR_DECODE) return
+    const box = m.parentElement
+    if (!box) return
+    const path = box.dataset.path ?? ''
+    let found = false
+    try {
+      found = (await fetch(m.src, { method: 'HEAD', cache: 'no-store' })).ok
+    } catch { /* unreachable: said as not available */ }
+    if (!m.isConnected) return
+    if (!found) {
+      const what = box.dataset.kind === 'audio' ? 'Audio' : 'Video'
+      box.replaceWith(el('span', 'kwa-image-note', `${what} not available: ${path}`))
+      return
+    }
+    m.replaceWith(el('span', 'kwa-image-note', `Can't play ${path} in the browser. Download it to play it in another app.`))
+  }
+  if (m.error) void failed()
+  else m.addEventListener('error', () => void failed(), { once: true })
 }
 
 // The path to ask the file API for, or null when src isn't a file in the
@@ -309,6 +361,7 @@ export function hydrateReply(root: HTMLElement, files?: ChatFiles) {
     if (img.complete && img.naturalWidth === 0) missing()
     else img.addEventListener('error', missing, { once: true })
   })
+  root.querySelectorAll<HTMLMediaElement>('.kwa-file-media > :is(video, audio):not([data-watched])').forEach(watchPlayer)
   if (files?.browse) checkMentions(root, files)
 }
 
@@ -482,7 +535,7 @@ function cleanSvg(source: string): string {
     USE_PROFILES: { svg: true, svgFilters: true },
     RETURN_DOM_FRAGMENT: true,
   })
-  const svg = frag.querySelector('svg')
+  const svg = frag?.querySelector('svg')
   if (!svg) throw new Error('there is no <svg> element')
   return standalone(svg)
 }

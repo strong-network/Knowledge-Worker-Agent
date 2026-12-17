@@ -11,6 +11,7 @@ package mcp
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -246,7 +247,55 @@ func HandleSetEnabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	configChanged()
+	if onEnabled != nil {
+		go onEnabled(name, body.Enabled)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "enabled": body.Enabled})
+}
+
+// HandleSetEnabledMany serves PUT /api/mcp/enabled: turns several servers on
+// or off at once, such as every connector of a Microsoft sign-in, with one
+// reload of opencode rather than one per server.
+func HandleSetEnabledMany(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Names   []string `json:"names"`
+		Enabled bool     `json:"enabled"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+		writeJSONErr(w, http.StatusBadRequest, "Invalid JSON: "+err.Error())
+		return
+	}
+	r.Body.Close()
+	if len(body.Names) == 0 || len(body.Names) > 64 {
+		writeJSONErr(w, http.StatusBadRequest, "names must list 1 to 64 servers")
+		return
+	}
+	var done, missing []string
+	for _, name := range body.Names {
+		ok, err := setEnabled(name, body.Enabled)
+		if err != nil {
+			writeJSONErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if ok {
+			done = append(done, name)
+		} else {
+			missing = append(missing, name)
+		}
+	}
+	if len(done) > 0 {
+		configChanged()
+	}
+	if onEnabled != nil {
+		for _, name := range done {
+			go onEnabled(name, body.Enabled)
+		}
+	}
+	if len(done) == 0 {
+		writeJSONErr(w, http.StatusNotFound, "server not found: "+strings.Join(missing, ", "))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"names": done, "enabled": body.Enabled, "missing": missing})
 }
 
 // HandleRemove removes an MCP server by name.

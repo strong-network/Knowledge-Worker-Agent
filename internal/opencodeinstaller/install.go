@@ -29,22 +29,22 @@ import (
 // package's tarball, check it against npm's sha512 integrity, pin its SHA-256
 // in pinnedSHA256, and update OPENCODE_VERSION and the SHA-256 args in
 // Dockerfile.release to match (a test checks they agree).
-const PinnedVersion = "v2.2.5"
+const PinnedVersion = "v2.5.1"
 
 // pinnedSHA256 is the SHA-256 of each PinnedVersion tarball, by target. A var
 // so tests can pin the fake tarballs they serve.
 var pinnedSHA256 = map[string]string{
-	"linux-x64":        "92690eee07a680d3cb760ca02ba43878de9eab1b4e5d5dfae8795518c53628f4",
-	"linux-x64-musl":   "60d1081dcc5fe92935b65b9b2da8fdb9897af1e1727249950e4207e7b29f279f",
-	"linux-arm64":      "f8c5a82075fede9b5b044ed6c8a6d13ad807a7e62caea1cd0a878adef49eb053",
-	"linux-arm64-musl": "ef26ea9a81b8adf4185a47b7d3aa5bb3a2a69bc4297cbdaaff9641881339b594",
+	"linux-x64":        "1619d2272a1431b2fe3404a630d916b358979af24de908b1edf01048f849e308",
+	"linux-x64-musl":   "9bb7a331ecb3cd0b0d230ceb1c0fcfb5f6f52bc3b2addd1562ebcc227d829409",
+	"linux-arm64":      "c9d41425539eb25d55270ef97ab8ea24275f533d34d2eb08ce7101fb41207b14",
+	"linux-arm64-musl": "9e2e606b4a78e98643cc51b160b5d7e78ca656275e8e067b7a37597bd6c8831c",
 }
 
 // npmRegistry hosts the packages. A var so tests can serve their own.
 var npmRegistry = "https://registry.npmjs.org"
 
 // npmURL is the package tarball for target, such as
-// .../@opencode/cli-linux-x64/-/cli-linux-x64-2.2.5.tgz.
+// .../@opencode/cli-linux-x64/-/cli-linux-x64-2.5.1.tgz.
 func npmURL(target string) (string, string) {
 	name := fmt.Sprintf("cli-%s-%s.tgz", target, strings.TrimPrefix(PinnedVersion, "v"))
 	return npmRegistry + "/@opencode/cli-" + target + "/-/" + name, name

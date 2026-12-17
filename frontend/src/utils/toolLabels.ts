@@ -45,6 +45,8 @@ const TOOL_ACTIONS: Record<string, string> = {
   search: 'Finding connector tools',
   fetch: 'Reading a web page',
   experimental_image_generate: 'Generating an image',
+  generate_image: 'Generating an image',
+  generate_video: 'Generating a video',
   invalid: 'Unrecognised tool call',
 }
 
@@ -72,6 +74,8 @@ const TOOL_SUBJECT_KEYS: Record<string, string[]> = {
   search: ['query'],
   fetch: ['url'],
   experimental_image_generate: ['prompt'],
+  generate_image: ['prompt'],
+  generate_video: ['prompt'],
 }
 
 // Fallback for connector (MCP) tools, whose arguments follow no single

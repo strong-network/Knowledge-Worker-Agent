@@ -166,6 +166,7 @@ func SendOrEnqueue(sessionID, prompt string, cfg config.SessionConfig, turn ...T
 	}
 	t := firstTurn(turn)
 	t.ID = NewUUID()
+	waitForLastTurn(sessionID)
 	db.AddUserMessage(sessionID, prompt, t.Author.ID, t.Author.Name, t.ID)
 	return StartChatStream(sessionID, prompt, cfg, t), nil
 }
@@ -193,6 +194,7 @@ func StartNextQueued(sessionID string) *Stream {
 		Author: Author{ID: item.AuthorID, Name: item.AuthorName},
 		ID:     NewUUID(),
 	}
+	waitForLastTurn(sessionID)
 	db.AddUserMessage(sessionID, item.Prompt, item.AuthorID, item.AuthorName, t.ID)
 	return StartChatStream(sessionID, item.Prompt, cfg, t)
 }

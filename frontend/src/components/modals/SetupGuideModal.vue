@@ -40,19 +40,17 @@ const model = computed(() => {
   return { done: false, text: 'The assistant needs a model to answer you.', action: true }
 })
 
-const items = computed(() =>
-  onboarding.shownConnectors.map(d => ({
-    key: d.server.name,
-    name: displayName(d.server),
-    description: d.server.description,
-    done: onboarding.connectorSetUp(d),
-  })),
-)
+const items = computed(() => onboarding.shownConnectorItems)
 // Done once one connector works, as step 1 is once a model does. Recall and
-// Obsidian don't count: they work without the user doing anything.
-const connected = computed(() =>
-  connectors.decorated.filter(d => !d.server.owned && onboarding.connectorSetUp(d)).map(d => displayName(d.server)),
-)
+// Obsidian don't count: they work without the user doing anything. The
+// connectors of one Microsoft app count once, by their group's name.
+const connected = computed(() => [...new Set(
+  connectors.decorated
+    .filter(d => !d.server.owned && onboarding.connectorSetUp(d))
+    .map(d => (connectors.decorated.filter(x => d.server.group && x.server.group?.id === d.server.group.id).length > 1
+      ? d.server.group!.label
+      : displayName(d.server))),
+)])
 const appsDone = computed(() => connected.value.length > 0)
 const appsText = computed(() => {
   const names = connected.value

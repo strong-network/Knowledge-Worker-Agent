@@ -9,7 +9,7 @@ its own licence, and its licence text is in its source at the version shown.
 In the server binary
 ====================
 
-Go standard library and runtime (go1.27.4)
+Go standard library and runtime (go1.27.5)
   Licence: BSD-3-Clause
   Copyright 2009 The Go Authors.
 
@@ -29,7 +29,7 @@ github.com/yuin/goldmark v1.8.6
   Licence: MIT
   Copyright (c) 2019 Yusuke Inuzuka
 
-golang.org/x/net v0.62.0
+golang.org/x/net v0.64.0
   Licence: BSD-3-Clause
   Copyright 2009 The Go Authors.
 
@@ -167,7 +167,7 @@ Rolldown 1.2.16, its module interop helpers
 Added by the release image (Dockerfile.release)
 ===============================================
 
-opencode v1.19.4, embedded in the server binary as a fallback copy
+opencode v2.5.1, embedded in the server binary as a fallback copy
   Licence: MIT
   Copyright (c) 2025 opencode
 

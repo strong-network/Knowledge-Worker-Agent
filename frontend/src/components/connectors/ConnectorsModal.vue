@@ -16,6 +16,7 @@ import ConnectorList from './ConnectorList.vue'
 import AddCustomServerSheet from './AddCustomServerSheet.vue'
 import ConnectorSignInSheet from './ConnectorSignInSheet.vue'
 import ConnectorKeySheet from './ConnectorKeySheet.vue'
+import ConnectorAccessSheet from './ConnectorAccessSheet.vue'
 
 const ui = useUiStore()
 const store = useConnectorsStore()
@@ -65,14 +66,29 @@ function openSignIn(server: McpServer) {
 }
 
 async function closeSignIn(signedIn: boolean) {
+  const server = signingIn.value
   signingIn.value = null
   // The cached status map predates the token, so the row would keep claiming a
   // sign-in is needed for a connector that just finished signing in.
   if (signedIn) {
     await store.loadStatuses({ fresh: true })
-    void store.load() // a Microsoft sign-in's account is on the list
+    await store.load() // a Microsoft sign-in's account is on the list
+    // A Microsoft sign-in can cover several connectors at once: say what the
+    // agent may do with them while that's fresh.
+    const fresh = server && store.servers.find(s => s.name === server.name)
+    if (fresh?.microsoft?.account && store.accessOf(fresh.name)) accessing.value = fresh
+    // The sign-in covers every connector of the app that's on, which opencode
+    // connects over the next seconds: until then they're connecting, not
+    // asking for a sign-in of their own.
+    const groupId = fresh?.group?.id
+    if (groupId) {
+      void store.settle(store.servers.filter(s => s.group?.id === groupId && s.enabled === true).map(s => s.name))
+    }
   }
 }
+
+// Connector Access: what the agent may do with a connector, a fourth sheet.
+const accessing = ref<McpServer | null>(null)
 
 // Connector API keys: pasting a personal API key, a third sheet over the same list.
 const keying = ref<McpServer | null>(null)
@@ -110,6 +126,7 @@ const keying = ref<McpServer | null>(null)
         @edit="openEdit($event)"
         @signin="openSignIn"
         @key="keying = $event"
+        @access="accessing = $event"
       />
     </div>
 
@@ -134,6 +151,10 @@ const keying = ref<McpServer | null>(null)
 
     <div v-if="keying" class="conn-sheet-scrim" @click.self="keying = null">
       <ConnectorKeySheet :server="keying" @close="keying = null" />
+    </div>
+
+    <div v-if="accessing" class="conn-sheet-scrim" @click.self="accessing = null">
+      <ConnectorAccessSheet :server="accessing" @close="accessing = null" />
     </div>
   </div>
 </template>

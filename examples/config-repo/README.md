@@ -19,6 +19,7 @@ artifacts/
     atlassian.json                 a connector users sign in to in the browser
     acme-docs.json                 a connector that takes each user's own API key
   provider/onprem.json             a model provider on a private endpoint
+  provider/gateway.json            a model provider users sign in to
   agents/writer.md                 an agent
   context/style.md                 guidance added to every chat
   skills/meeting-notes/SKILL.md    a skill
@@ -95,6 +96,25 @@ API the permission belongs to:
 "oauth": { "scope": "<API application ID>/.default" }
 ```
 
+Connectors that name the same app and tenant share one sign-in, and the
+connectors list shows them as one entry, Microsoft 365: one switch turns them
+all on, users sign in once, and each connector turned on later joins the
+sign-in.
+
+A connector Knowledge Worker Agent signs in to has an **Access** setting in
+**Connectors**: **Read-only**, **Read and write**, or a choice of tools. Its
+`access` block, beside `auth`, says which of the server's tools only read and
+which make changes, by the names the server lists. A tool it doesn't name counts
+as one that makes changes, unless the server marks it read-only. Users start on
+`default`, `read` unless you say `write`; `max: "read"` keeps them there.
+`changes` fills in "The agent will be able to … as you" in the confirmation
+users see before they allow changes:
+
+```jsonc
+"access": { "default": "read", "changes": "send, reply to and delete email",
+            "reads": ["ListMessages", "GetMessage"], "writes": ["SendMail", "DeleteMessage"] }
+```
+
 An artifact never sets `enabled`. Assigned connectors start switched off, and
 each user turns on the ones they want.
 
@@ -105,6 +125,14 @@ about a connector or model provider they haven't set up.
 **The model provider** defines a private endpoint and its models, with a cost
 and a limit for each. Its `kwa` block says who provides the key (`managed`: you
 do) and which models back **Default** and **Thinking**.
+
+**The gateway provider** reaches Anthropic's models through an AI gateway that
+each user signs in to with OpenID Connect (`oidc`). It uses opencode 2.x's
+`providers` schema. Users sign in in **Accounts & connections**: they open the
+sign-in page, then paste the address their browser lands on. Knowledge Worker
+Agent keeps the sign-in renewed and stores it in the workspace only; opencode
+never sees the token. The identity provider must offer the authorization code
+flow with PKCE to a public client, and refresh tokens for `offline_access`.
 
 **The agent, context and skill** use opencode's own formats: an agent file, a
 Markdown file added to every chat's instructions, and a folder with a

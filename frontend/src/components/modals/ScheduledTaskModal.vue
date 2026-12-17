@@ -47,7 +47,7 @@ const MODEL_PRESETS: { value: ModelPreset; label: string }[] = [
 // the provider registry when the workspace's providers nominate models, and
 // from the Claude heuristic otherwise.
 function resolvePresetModel(preset: ModelPreset): string {
-  return resolvePreset(preset, sessions.models, providers.presets)
+  return resolvePreset(preset, sessions.models, providers.presets, providers.serverDefault)
 }
 
 // Map a stored model id back to a preset for the dropdown. Only the resolved

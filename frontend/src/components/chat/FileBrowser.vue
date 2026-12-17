@@ -12,6 +12,7 @@ import type { FileApi, FileSharing } from '../../api/files'
 import FileTreeNode from './FileTreeNode.vue'
 import DocumentView from './DocumentView.vue'
 import { triggerDownload } from '../../utils/download'
+import { mediaKind } from '../../utils/media'
 
 const props = withDefaults(defineProps<{
   api: FileApi
@@ -31,6 +32,8 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   'open-change': [open: boolean]
+  // A file opened here, in the panel.
+  opened: [path: string]
   listed: [entries: FileEntry[]]
   refreshed: []
   'pop-out': [path: string]
@@ -208,6 +211,7 @@ function openFile(entry: FileEntry) {
   }
   openPath.value = entry.path
   openName.value = entry.name
+  emit('opened', entry.path)
 }
 
 // A file by its path, as a link in a reply opens it.
@@ -462,6 +466,8 @@ function iconFor(entry: FileEntry): string {
   if (entry.is_dir) return '📁'
   const e = ext(entry.name)
   if (['png','jpg','jpeg','gif','webp','svg','bmp','ico','avif'].includes(e)) return '🖼️'
+  const media = mediaKind(entry.name)
+  if (media) return media === 'video' ? '🎬' : '🎵'
   if (['md','markdown','txt'].includes(e)) return '📝'
   if (e === 'pdf') return '📕'
   if (['pptx','ppt'].includes(e)) return '📊'

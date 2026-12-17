@@ -17,6 +17,7 @@ import { vTip } from '../../directives/tip'
 import { confirmChatDelete } from '../../utils/confirmDelete'
 import TimerIcon from '../TimerIcon.vue'
 import ActionMenu, { type MenuEntry } from '../ActionMenu.vue'
+import { moveItems } from '../../utils/chatMenu'
 
 const sessionsStore = useSessionsStore()
 const chatStore = useChatStore()
@@ -171,12 +172,12 @@ async function deleteChat() {
   const s = currentSession.value
   if (!s) return
   const project = currentProject.value
-  const { ok, deleteNotes } = confirmChatDelete(s, project
+  const { ok, deleteNotes, forgetMemory } = await confirmChatDelete(s.id, s, project
     ? 'Delete this chat? The shared project workspace and its files are not affected — only the conversation is removed.'
     : undefined)
   if (!ok) return
   try {
-    await sessionsStore.deleteSession(s.id, deleteNotes)
+    await sessionsStore.deleteSession(s.id, deleteNotes, forgetMemory)
   } catch (e) {
     console.error(e)
     ;(window as any).showToast?.(`Couldn't delete "${s.name || 'Untitled chat'}". Try again.`)
@@ -229,29 +230,32 @@ const chatItems = computed<MenuEntry[]>(() => {
   if (!s.deprecated && !s.parent_id && sessionsStore.currentMessages.length > 0) {
     items.push({
       label: 'Ask on the side',
+      icon: 'side',
       description: "A temporary chat with this chat's context. Nothing in it comes back here.",
       action: () => { void askOnTheSide(s.id) },
     })
   }
   if (me.value.sharing_available === true) {
     items.push(s.temporary
-      ? { label: 'Share', unavailable: 'Keep the chat to share it', action: () => {} }
-      : { label: 'Share', action: () => share.openModal(s.id) })
+      ? { label: 'Share', icon: 'share', unavailable: 'Keep the chat to share it', action: () => {} }
+      : { label: 'Share', icon: 'share', action: () => share.openModal(s.id) })
   }
-  items.push(s.temporary
-    ? { label: 'Keep chat', description: "Save this chat to your history so it isn't deleted", action: () => { void keepChat() } }
-    : { label: s.favorite ? 'Remove star' : 'Star', action: () => { void sessionsStore.favoriteSession(s.id, !s.favorite) } })
-  items.push({ label: 'Rename', action: () => { void startEditTitle(true) } })
+  if (s.temporary) {
+    items.push({ label: 'Keep chat', icon: 'keep', description: "Save this chat to your history so it isn't deleted", action: () => { void keepChat() } })
+  }
+  items.push(...moveItems(s, !!s.parent_id))
+  items.push({ label: 'Rename', icon: 'pencil', action: () => { void startEditTitle(true) } })
   if (!s.temporary && !s.deprecated) {
     items.push({
       label: 'Make temporary',
+      icon: 'timer',
       unavailable: s.shared ? 'Stop sharing first. Shared chats are always saved.' : undefined,
       action: () => { void sessionsStore.setTemporary(s.id, true) },
     })
   }
-  items.push({ label: 'Chat settings', action: openSettings })
-  if (vscodeUrl.value) items.push({ label: 'Open folder in VS Code', action: openInVscode })
-  items.push('divider', { label: 'Delete chat', danger: true, action: () => { void deleteChat() } })
+  items.push({ label: 'Chat settings', icon: 'settings', action: openSettings })
+  if (vscodeUrl.value) items.push({ label: 'Open folder in VS Code', icon: 'goto', action: openInVscode })
+  items.push('divider', { label: 'Delete chat', icon: 'trash', danger: true, action: () => { void deleteChat() } })
   return items
 })
 </script>
@@ -433,15 +437,14 @@ const chatItems = computed<MenuEntry[]>(() => {
 
 <style scoped>
 #chat-header {
-  padding: 10px calc(16px + var(--header-inset-right, 0px)) 10px calc(16px + var(--header-inset-left, 0px));
+  padding: 5px calc(16px + var(--header-inset-right, 0px)) 5px calc(16px + var(--header-inset-left, 0px));
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   display: flex;
   align-items: center;
   gap: 14px;
-  /* One row now that the mode/model/workspace chips have gone. Sized to the
-     34px action buttons plus padding rather than the old two-row 64px. */
-  min-height: 54px;
+  /* One row, under the tabs: the 34px action buttons and 5px above and below. */
+  min-height: 44px;
   transition: background .2s, border-color .2s;
   position: relative;
 }
@@ -605,7 +608,7 @@ const chatItems = computed<MenuEntry[]>(() => {
   flex: 0 1 auto;
 }
 .chat-title:hover { background: var(--surface2); }
-.title-star { color: #facc15; font-size: 13px; }
+.title-star { color: var(--star); font-size: 13px; }
 .title-edit-hint {
   font-size: 11px; color: var(--text3); opacity: 0; transition: opacity .15s;
 }

@@ -13,7 +13,7 @@ import type { McpServer } from '../api'
 
 // The states a connector can be in. They are mutually exclusive and
 // exhaustive: `deriveStatus` always returns exactly one.
-export type ConnectorStatus = 'on' | 'needs-signin' | 'needs-key' | 'needs-setup' | 'blocked' | 'off'
+export type ConnectorStatus = 'on' | 'connecting' | 'needs-signin' | 'needs-key' | 'needs-setup' | 'blocked' | 'off'
 
 // The three sections the list is grouped into. Several statuses share a group:
 // "needs sign-in" and "needs setup" are different remedies for the same
@@ -96,6 +96,18 @@ export function displayName(s: McpServer): string {
   return (s.label || '').trim() || s.name
 }
 
+// A Microsoft connector's name within its group: "Microsoft Outlook Mail"
+// reads as "Outlook Mail" under Microsoft 365.
+export function serviceName(s: McpServer): string {
+  return displayName(s).replace(/^Microsoft( 365)? /, '')
+}
+
+// "A, B and C".
+export function listNames(items: string[]): string {
+  if (items.length < 2) return items.join('')
+  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+}
+
 export function describeServer(s: McpServer): string {
   if (s.url) return `${s.transport || 'http'} → ${s.url}`
   if (s.command) {
@@ -145,14 +157,18 @@ export interface StatusInputs {
   // Whether the stored GitHub token can do repository work. Only consulted for
   // the GitHub row.
   githubReady: boolean
+  // Whether the server is joining a Microsoft sign-in it shares, which takes a
+  // moment after it's turned on; meanwhile it needs no sign-in of its own.
+  connecting?: boolean
 }
 
 // deriveStatus maps a server plus its auth state onto exactly one status. The
 // clauses are ordered and exhaustive.
-export function deriveStatus(s: McpServer, { authenticated, githubReady }: StatusInputs): ConnectorStatus {
+export function deriveStatus(s: McpServer, { authenticated, githubReady, connecting }: StatusInputs): ConnectorStatus {
   const enabled = s.enabled === true
   if (enabled) {
     if (authenticated) return 'on'
+    if (connecting) return 'connecting'
     // Nothing to sign in to: anonymous servers connect without credentials and
     // local ones run on this machine. A server the user added by hand has no
     // catalogue auth kind, and if it is a local command that lands here too —
@@ -177,7 +193,7 @@ export function deriveStatus(s: McpServer, { authenticated, githubReady }: Statu
 }
 
 export function groupOf(status: ConnectorStatus): ConnectorGroup {
-  if (status === 'on') return 'on'
+  if (status === 'on' || status === 'connecting') return 'on'
   if (status === 'needs-signin' || status === 'needs-key' || status === 'needs-setup') return 'attention'
   return 'off'
 }
@@ -185,6 +201,7 @@ export function groupOf(status: ConnectorStatus): ConnectorGroup {
 export function statusLabel(status: ConnectorStatus): string {
   switch (status) {
     case 'on': return 'On · working'
+    case 'connecting': return 'Connecting…'
     case 'needs-signin': return 'Sign-in needed'
     case 'needs-key': return 'Key needed'
     case 'needs-setup': return 'Needs setup'

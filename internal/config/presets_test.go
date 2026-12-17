@@ -112,6 +112,18 @@ func TestPickDefaultModelHonoursNomination(t *testing.T) {
 	}
 }
 
+// The composer arms the nomination for Default, so a chat with no model must
+// run it too, even when another provider is the first signed in.
+func TestPickDefaultModelForProviderHonoursNominationFromAnotherProvider(t *testing.T) {
+	resetPresets(t)
+	models := []string{"github-copilot/claude-sonnet-5", "mistral/small", "mistral/large"}
+	SetPresetModels(map[string]string{PresetDefault: "mistral/large"})
+
+	if got := pickDefaultModelForProvider(models, "github-copilot"); got != "mistral/large" {
+		t.Errorf("got %q, want the nomination over the preferred provider's Sonnet", got)
+	}
+}
+
 func TestPickDefaultModelIgnoresUndiscoveredNomination(t *testing.T) {
 	// A nomination naming a model that is not in the discovered list is a typo
 	// or a retired model. Pinning it would launch every session against a dead

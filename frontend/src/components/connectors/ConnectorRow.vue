@@ -21,6 +21,7 @@ const emit = defineEmits<{
   (e: 'edit', server: McpServer): void
   (e: 'signin', server: McpServer): void
   (e: 'key', server: McpServer): void
+  (e: 'access', server: McpServer): void
 }>()
 
 const ui = useUiStore()
@@ -69,6 +70,26 @@ const canEdit = computed(() => !isGithub(s.value) && !isProvisioned(s.value) && 
 
 const busy = computed(() => store.busyEnable === name.value)
 
+// Connectors whose tools KWA can list have an Access setting: which tools the
+// agent may use.
+const access = computed(() => store.accessOf(name.value))
+const accessLabel = computed(() => {
+  switch (access.value?.preset) {
+    case 'read': return 'Read-only'
+    case 'write': return 'Read and write'
+    case 'custom': return 'Custom'
+  }
+  return ''
+})
+const accessTip = computed(() => {
+  switch (access.value?.preset) {
+    case 'read': return 'The agent can use only the tools that read.'
+    case 'write': return 'The agent can use every tool, including those that make changes.'
+    case 'custom': return 'The agent can use the tools you chose.'
+  }
+  return ''
+})
+
 function onToggleClick(e: MouseEvent) {
   // aria-disabled rather than disabled: the control stays focusable and
   // clickable so the answer ("add a token") is reachable, instead of being a
@@ -114,6 +135,7 @@ function openAccounts() {
             class="conn-tag"
             title="Provided by your organization. You choose whether it's on; its address and settings are managed centrally and can't be edited here."
           >Provided by IT</span>
+          <span v-if="accessLabel" class="conn-tag access" :class="`a-${access?.preset}`" :title="accessTip">{{ accessLabel }}</span>
         </div>
         <div class="conn-desc" :title="desc">{{ desc }}</div>
       </div>
@@ -133,6 +155,12 @@ function openAccounts() {
             @click="store.removeKey(s)"
           >{{ store.busyAuth === name ? '…' : 'Remove key' }}</button>
         </template>
+        <button
+          v-if="access"
+          class="conn-link"
+          :aria-label="`Access for ${title}`"
+          @click="emit('access', s)"
+        >Access</button>
         <button
           v-if="canEdit"
           class="conn-link"
@@ -202,140 +230,4 @@ function openAccounts() {
   </div>
 </template>
 
-<style scoped>
-.conn-row {
-  border: 1px solid var(--border);
-  border-left: 3px solid transparent;
-  border-radius: 10px;
-  background: var(--surface2);
-  overflow: hidden;
-}
-.conn-row.st-on { border-left-color: var(--green); }
-.conn-row.st-needs-signin,
-.conn-row.st-needs-key,
-.conn-row.st-needs-setup { border-left-color: var(--orange); }
-.conn-row.st-needs-signin,
-.conn-row.st-needs-key,
-.conn-row.st-needs-setup { background: color-mix(in srgb, var(--orange) 7%, var(--surface2)); }
-
-.conn-grid {
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-}
-
-.conn-mono {
-  width: 34px; height: 34px; border-radius: 8px;
-  display: flex; align-items: center; justify-content: center;
-  font-weight: 700; font-size: 14px;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.conn-row.st-needs-signin .conn-mono,
-.conn-row.st-needs-key .conn-mono,
-.conn-row.st-needs-setup .conn-mono {
-  color: var(--orange);
-  background: color-mix(in srgb, var(--orange) 14%, transparent);
-}
-
-.conn-text { min-width: 0; }
-.conn-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.conn-name { font-size: 13px; font-weight: 600; color: var(--text); }
-.conn-desc {
-  font-size: 11px; color: var(--text2); font-family: var(--mono);
-  margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.conn-row.st-off .conn-name,
-.conn-row.st-off .conn-desc,
-.conn-row.st-blocked .conn-name,
-.conn-row.st-blocked .conn-desc { opacity: .65; }
-
-/* Provenance, not a warning — there is nothing wrong with the row. */
-.conn-tag {
-  font-size: 10px; font-weight: 600; letter-spacing: .02em; white-space: nowrap;
-  padding: 2px 7px; border-radius: 999px; cursor: help;
-  color: var(--text2); background: var(--surface3);
-  border: 1px solid var(--border);
-}
-
-.conn-actions { display: flex; align-items: center; gap: 8px; }
-
-.conn-link {
-  background: none; border: none; padding: 2px 4px; cursor: pointer;
-  font-size: 11px; color: var(--text3); text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.conn-link:hover { color: var(--text); }
-.conn-link.danger:hover { color: var(--red); }
-.conn-link:disabled { opacity: .5; cursor: default; }
-
-.conn-pill {
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 11px; font-weight: 600; white-space: nowrap;
-  padding: 3px 10px; border-radius: 999px;
-  border: 1px solid transparent;
-}
-.conn-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.p-on {
-  color: var(--green);
-  background: color-mix(in srgb, var(--green) 14%, transparent);
-  border-color: color-mix(in srgb, var(--green) 35%, transparent);
-}
-.p-needs-signin, .p-needs-key, .p-needs-setup {
-  color: var(--orange);
-  background: color-mix(in srgb, var(--orange) 14%, transparent);
-  border-color: color-mix(in srgb, var(--orange) 35%, transparent);
-}
-.p-off, .p-blocked {
-  color: var(--text2);
-  background: var(--surface3);
-  border-color: var(--border);
-}
-
-.conn-switch { position: relative; display: inline-flex; align-items: center; cursor: pointer; flex-shrink: 0; }
-.conn-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
-.conn-track {
-  position: relative; display: block; width: 34px; height: 20px; border-radius: 999px;
-  background: var(--surface3); border: 1px solid var(--border);
-  transition: background .12s, border-color .12s;
-}
-.conn-track::after {
-  content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
-  border-radius: 50%; background: var(--text3); transition: transform .12s, background .12s;
-}
-.conn-switch input:checked + .conn-track { background: var(--green); border-color: var(--green); }
-.conn-switch input:checked + .conn-track::after { transform: translateX(14px); background: #fff; }
-.conn-switch input[aria-disabled="true"] + .conn-track { opacity: .55; }
-.conn-switch input:focus-visible + .conn-track { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-.conn-bar {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 9px 12px 10px 58px;
-  border-top: 1px solid var(--border);
-  font-size: 12px; line-height: 1.45;
-}
-.conn-bar.warn { background: color-mix(in srgb, var(--orange) 10%, transparent); color: var(--text); }
-.conn-bar.err { background: color-mix(in srgb, var(--red) 10%, transparent); color: var(--text); }
-.conn-bar-text { flex: 1; min-width: 200px; word-break: break-word; }
-.conn-bar a { color: var(--accent); text-decoration: none; white-space: nowrap; margin-left: 6px; }
-.conn-bar a:hover { text-decoration: underline; }
-
-.conn-btn {
-  background: var(--accent); color: #fff; border: 1px solid transparent;
-  padding: 5px 14px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600;
-}
-.conn-btn:hover { background: var(--accent-h); }
-.conn-btn-ghost {
-  background: none; border: 1px solid var(--border); color: var(--text2);
-  padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 12px;
-}
-.conn-btn-ghost:hover { color: var(--text); background: var(--surface3); }
-
-@media (max-width: 760px) {
-  .conn-grid { grid-template-columns: 34px minmax(0, 1fr); }
-  .conn-actions { grid-column: 1 / -1; justify-content: flex-end; }
-  .conn-bar { padding-left: 12px; }
-}
-</style>
+<style scoped src="./connectorRow.css"></style>

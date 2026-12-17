@@ -5,6 +5,7 @@
 import { ref, computed, onBeforeUnmount, watch } from 'vue'
 import { useUiStore } from '../../stores/ui'
 import { useProvidersStore } from '../../stores/providers'
+import { useMemoryStore } from '../../stores/memory'
 import { useNotifications } from '../../composables/useNotifications'
 import { fetchVersionInfo } from '../../api'
 
@@ -16,8 +17,9 @@ const emit = defineEmits<{ close: [] }>()
 const ui = useUiStore()
 const providers = useProvidersStore()
 const notifications = useNotifications()
+const memory = useMemoryStore()
 
-// App version (KS: version file), lazily loaded the first time the menu opens.
+// App version (from the VERSION file), lazily loaded the first time the menu opens.
 const appVersion = ref('')
 let versionLoaded = false
 async function loadVersion() {
@@ -111,6 +113,11 @@ onBeforeUnmount(() => {
       <span class="sm-ico">🔔</span>
       <span class="sm-name">Alerts</span>
       <span class="sm-status">{{ alertsLabel }}</span>
+    </button>
+    <button v-if="memory.available" class="sm-item" role="menuitem" @click="openModal('memory')">
+      <span class="sm-ico">🧠</span>
+      <span class="sm-name">Memory</span>
+      <span class="sm-status">{{ memory.on ? 'On' : 'Off' }}</span>
     </button>
     <button class="sm-item" role="menuitem" @click="openModal('mcp-servers')">
       <span class="sm-ico">🔌</span>

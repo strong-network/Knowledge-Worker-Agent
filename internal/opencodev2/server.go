@@ -355,19 +355,35 @@ func randomPassword() (string, error) {
 // the tokens the user saved for skills.
 func processEnv() []string { return skilltokens.Add(childEnv(os.Environ())) }
 
+// claudePromptOff stops opencode from following CLAUDE.md files, which it reads
+// as instructions in a folder without an AGENTS.md, and from ~/.claude when
+// there is no global AGENTS.md. They are written for another tool, and the one
+// in the home folder would apply to every chat. Skills in .claude folders
+// still load.
+const claudePromptOff = "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"
+
 // childEnv is KWA's environment for an opencode 2.x process, less what must
 // not pass through: an opencode password, which the caller sets, and PWD.
-// 2.x takes its folder from PWD before the real working directory, and Go only
-// rewrites PWD for a command without its own environment, so KWA's own PWD
-// would put every chat in the folder KWA was started from.
+// 2.x before 2.4.3 takes its folder from PWD before the real working
+// directory, and Go only rewrites PWD for a command without its own
+// environment, so KWA's own PWD would put every chat in the folder KWA was
+// started from. CLAUDE.md files are turned off unless the environment says
+// otherwise.
 func childEnv(env []string) []string {
 	out := env[:0:0]
+	claudeSet := false
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "OPENCODE_PASSWORD=") || strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") ||
 			strings.HasPrefix(kv, "PWD=") {
 			continue
 		}
+		if strings.HasPrefix(kv, claudePromptOff+"=") || strings.HasPrefix(kv, "OPENCODE_DISABLE_CLAUDE_CODE=") {
+			claudeSet = true
+		}
 		out = append(out, kv)
+	}
+	if !claudeSet {
+		out = append(out, claudePromptOff+"=1")
 	}
 	return out
 }

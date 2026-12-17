@@ -22,6 +22,7 @@ import {
 import { useProvidersStore } from './providers'
 import { useConnectorsStore, type DecoratedConnector } from './connectors'
 import { useUiStore } from './ui'
+import { displayName, listNames, serviceName } from '../utils/connectorStatus'
 
 export const GUIDE = 'setup-guide'
 export const WHATS_NEW = 'whats-new'
@@ -70,6 +71,29 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   const shownConnectors = computed(() =>
     listedConnectors.value.map(n => connectorsByName.value.get(n)).filter((d): d is DecoratedConnector => !!d),
   )
+  // What the guide and what's new list: each connector, except that the
+  // connectors of one Microsoft app are one item, as in the connectors list.
+  const shownConnectorItems = computed(() => {
+    const out: { key: string; name: string; description?: string; done: boolean }[] = []
+    const seenGroups = new Set<string>()
+    for (const d of shownConnectors.value) {
+      const g = d.server.group
+      const members = g ? connectors.decorated.filter(x => x.server.group?.id === g.id) : []
+      if (!g || members.length < 2) {
+        out.push({ key: d.server.name, name: displayName(d.server), description: d.server.description, done: connectorSetUp(d) })
+        continue
+      }
+      if (seenGroups.has(g.id)) continue
+      seenGroups.add(g.id)
+      out.push({
+        key: `group:${g.id}`,
+        name: g.label,
+        description: `${listNames(members.map(m => serviceName(m.server)))}, with one Microsoft sign-in.`,
+        done: members.some(connectorSetUp),
+      })
+    }
+    return out
+  })
   const shownProviders = computed(() =>
     listedProviders.value.map(id => providers.byId(id)).filter((p): p is ModelProvider => !!p),
   )
@@ -185,7 +209,7 @@ export const useOnboardingStore = defineStore('onboarding', () => {
   }
 
   return {
-    state, hideGuide, available, shownConnectors, shownProviders,
+    state, hideGuide, available, shownConnectors, shownConnectorItems, shownProviders,
     connectorSetUp, check, remindLater,
   }
 })

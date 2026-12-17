@@ -29,13 +29,28 @@ import (
 // configuration: the folder's opencode.json with its skills folder named and
 // its agents written in, plus what KWA itself needs from opencode.
 
-// overlayName is the document KWA writes for 2.x. In the platform folder, the
-// relative paths in its opencode.json still resolve.
+// overlayName is the document KWA writes for 2.x, in the platform folder. 2.x
+// doesn't resolve the relative instruction paths in its opencode.json against
+// that folder, so anchorInstructions makes them absolute.
 const overlayName = "opencode.kwa-v2.json"
 
 // NoteAgent is the agent KWA's one-off writing tasks run as on 2.x, whose title
 // agent only writes titles.
 const NoteAgent = "kwa-text"
+
+// instructionsName is the file beside the document with what KWA tells the
+// model in its instructions, when there's something to tell.
+const instructionsName = "kwa-instructions.md"
+
+// Instructions returns what KWA adds to the model's instructions, after the
+// platform's, or "" for nothing. opencode puts them in the system prompt, so
+// they don't add to every message of a chat. The connector sign-in provides it.
+var Instructions func() string
+
+// RewriteProviders changes providers' blocks in the document before it's
+// written; the provider sign-in points its providers at its proxies. The
+// platform folder's own opencode.json keeps the addresses as assigned.
+var RewriteProviders func(doc map[string]any)
 
 // overlayPath returns where the document goes: the platform folder, or KWA's
 // own folder when there is no platform folder.
@@ -60,6 +75,7 @@ func writeOverlay(platformDir string) (string, error) {
 				return "", fmt.Errorf("read %s: %w", filepath.Join(platformDir, "opencode.json"), err)
 			}
 		}
+		anchorInstructions(doc, platformDir)
 		if skills := filepath.Join(platformDir, "skills"); isDir(skills) {
 			doc["skills"] = append([]any{skills}, asList(doc["skills"])...)
 		}
@@ -73,8 +89,14 @@ func writeOverlay(platformDir string) (string, error) {
 		applyUserToggles(doc)
 	}
 	addKWASettings(doc)
+	if RewriteProviders != nil {
+		RewriteProviders(doc)
+	}
 
 	path := overlayPath(platformDir)
+	if err := addInstructions(doc, filepath.Join(filepath.Dir(path), instructionsName)); err != nil {
+		return "", err
+	}
 	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return "", err
@@ -87,6 +109,53 @@ func writeOverlay(platformDir string) (string, error) {
 		return "", err
 	}
 	return path, os.Rename(tmp, path)
+}
+
+// addInstructions writes what Instructions returns to file, and names it after
+// the platform's instructions, which opencode adds to the user's own. With
+// nothing to add, file goes.
+func addInstructions(doc map[string]any, file string) error {
+	text := ""
+	if Instructions != nil {
+		text = Instructions()
+	}
+	if text == "" {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+		return err
+	}
+	doc["instructions"] = append(asList(doc["instructions"]), file)
+	return nil
+}
+
+// anchorInstructions makes the platform's relative instruction paths absolute,
+// under the platform folder. 2.x looks for a relative instruction in the chat's
+// folder and the folders above it, or in the global configuration folder, not
+// beside the document that names it, and skips a file it can't find without a
+// word: the platform's context, such as context/primary-agent-instructions.md,
+// never reached the model. URLs and ~/ paths are left as they are.
+func anchorInstructions(doc map[string]any, platformDir string) {
+	list := asList(doc["instructions"])
+	if len(list) == 0 {
+		return
+	}
+	out := make([]any, 0, len(list))
+	for _, v := range list {
+		s, ok := v.(string)
+		if ok && s != "" && !filepath.IsAbs(s) && !strings.HasPrefix(s, "~") &&
+			!strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+			v = filepath.Join(platformDir, s)
+		}
+		out = append(out, v)
+	}
+	doc["instructions"] = out
 }
 
 // platformAgents reads the folder's agent files into config entries, in the
@@ -182,11 +251,12 @@ func applyUserToggles(doc map[string]any) {
 	doc["mcp"] = servers
 }
 
-// addKWASettings adds what KWA needs whatever the platform says: the plan
-// display reads opencode's todo tool, which 2.x offers only on request;
-// folders outside the chat are asked about, as 1.x did, so a turn without
-// Yolo refuses them; built-in skills that don't fit KWA are turned off; and an
-// agent for KWA's one-off writing tasks.
+// addKWASettings adds what KWA needs: the plan display reads opencode's todo
+// tool, which 2.x offers only on request; folders outside the chat are asked
+// about, as 1.x did, so a turn without Yolo refuses them; automations are
+// off; built-in skills that don't fit KWA are turned off; and an agent for
+// KWA's one-off writing tasks. Where the platform sets folders outside the
+// chat, automations or one of those skills itself, its setting stays.
 func addKWASettings(doc map[string]any) {
 	exp := asMap(doc["experimental"])
 	exp["todo"] = true
@@ -201,7 +271,15 @@ func addKWASettings(doc map[string]any) {
 		doc["permission"] = map[string]any{"external_directory": "ask"}
 	}
 
+	// opencode's automations run prompts and commands on a schedule, inside
+	// its server and outside any chat, so nothing KWA shows would report them.
+	// KWA has its own scheduled tasks and reminders.
+	if _, set := doc["automations"]; !set {
+		doc["automations"] = false
+	}
+
 	denyBuiltinSkills(doc)
+	addConnectorRules(doc)
 
 	agents := asMap(doc["agent"])
 	agents[NoteAgent] = map[string]any{
@@ -212,6 +290,40 @@ func addKWASettings(doc map[string]any) {
 		"permission":  map[string]any{"*": "deny"},
 	}
 	doc["agent"] = agents
+}
+
+// ConnectorRules returns the permission rules and tool.use policies of the
+// connectors' Access settings; nil adds none. The connector settings provide it.
+var ConnectorRules func() (permission map[string]string, policies []map[string]any)
+
+// addConnectorRules adds the Access settings' rules after the platform's own.
+// A permission that is one word for every tool becomes that word for "*",
+// which sorts first, so the rules still apply.
+func addConnectorRules(doc map[string]any) {
+	if ConnectorRules == nil {
+		return
+	}
+	perm, policies := ConnectorRules()
+	if len(perm) > 0 {
+		p, ok := doc["permission"].(map[string]any)
+		if !ok {
+			p = map[string]any{}
+			if word, isWord := doc["permission"].(string); isWord {
+				p["*"] = word
+			}
+		}
+		for k, v := range perm {
+			p[k] = v
+		}
+		doc["permission"] = p
+	}
+	if len(policies) > 0 {
+		list := asList(doc["policies"])
+		for _, pol := range policies {
+			list = append(list, pol)
+		}
+		doc["policies"] = list
+	}
 }
 
 // offSkills are 2.x's built-in skills that don't fit KWA: browser drives a

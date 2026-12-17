@@ -284,7 +284,7 @@ func TestPromptWithSessionPreambleIncludesDisplay(t *testing.T) {
 	OwnerEmail = ""
 
 	block := DisplayInstruction()
-	for _, want := range []string{"[System — chat display]", "```mermaid", "```svg", "relative to the folder", "one of your skills draws diagrams or charts", "quick sketch", "link it as [name](path)"} {
+	for _, want := range []string{"[System — chat display]", "```mermaid", "```svg", "relative to the folder", "a player for a video or audio file", "one of your skills draws diagrams or charts", "quick sketch", "link it as [name](path)"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("expected display block to mention %q, got %q", want, block)
 		}

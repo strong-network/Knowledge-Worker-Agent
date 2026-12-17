@@ -36,6 +36,23 @@ type MCPMeta struct {
 	// Description says in one sentence what the connector gives the user,
 	// for the setup guide and what's new.
 	Description string `json:"description,omitempty"`
+	// Access is the kwa.access block: which tools read and which make changes,
+	// and what the user may allow. Nil when the artifact has none.
+	Access *MCPAccessMeta `json:"access,omitempty"`
+}
+
+// MCPAccessMeta is the kwa.access block of an MCP artifact.
+type MCPAccessMeta struct {
+	// Default is the setting a user starts with: "read" or "write".
+	Default string `json:"default,omitempty"`
+	// Max caps what a user may allow: "read" allows reading only.
+	Max string `json:"max,omitempty"`
+	// Changes says what the tools that make changes do, for the confirmation:
+	// "send, reply to and delete email".
+	Changes string `json:"changes,omitempty"`
+	// Reads and Writes classify tools by the names the server lists.
+	Reads  []string `json:"reads,omitempty"`
+	Writes []string `json:"writes,omitempty"`
 }
 
 // MCPAuthMeta is the kwa.auth block of an MCP artifact.
@@ -119,6 +136,7 @@ func takeMCPMeta(artifactID string, frag map[string]any) ([]MCPMeta, []string) {
 	}
 
 	auth := parseMCPMetaBlock(raw)
+	access := parseMCPAccess(raw)
 	description := metaDescription(raw)
 	if strings.EqualFold(strings.TrimSpace(auth.Type), "api-key") {
 		for _, name := range names {
@@ -128,7 +146,7 @@ func takeMCPMeta(artifactID string, frag map[string]any) ([]MCPMeta, []string) {
 	}
 	out := make([]MCPMeta, 0, len(names))
 	for _, name := range names {
-		out = append(out, MCPMeta{Name: name, Auth: auth, Description: description})
+		out = append(out, MCPMeta{Name: name, Auth: auth, Description: description, Access: access})
 	}
 	return out, warnings
 }
@@ -171,6 +189,46 @@ func parseMCPMetaBlock(raw any) MCPAuthMeta {
 		auth.Tenant, _ = a["tenant"].(string)
 	}
 	return auth
+}
+
+// parseMCPAccess extracts the access sub-block. Anything malformed is left out
+// rather than failing the run: a value it doesn't know falls back to the
+// safer choice (a default or a cap of read-only), and a name that isn't a
+// string is skipped.
+func parseMCPAccess(raw any) *MCPAccessMeta {
+	block, _ := raw.(map[string]any)
+	a, ok := block["access"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	level := func(v any) string {
+		switch s, _ := v.(string); strings.ToLower(strings.TrimSpace(s)) {
+		case "":
+			return ""
+		case "write":
+			return "write"
+		default:
+			return "read"
+		}
+	}
+	names := func(v any) []string {
+		var out []string
+		list, _ := v.([]any)
+		for _, x := range list {
+			if s, ok := x.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	}
+	changes, _ := a["changes"].(string)
+	return &MCPAccessMeta{
+		Default: level(a["default"]),
+		Max:     level(a["max"]),
+		Changes: strings.Join(strings.Fields(changes), " "),
+		Reads:   names(a["reads"]),
+		Writes:  names(a["writes"]),
+	}
 }
 
 // wireAPIKey points an "api-key" server's header at the user's key file, so

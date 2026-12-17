@@ -30,9 +30,9 @@ RUN npx vite build
 # internal/opencodeinstaller, which accepts only a matching embedded copy; a test
 # checks they agree. The build fails if the download doesn't match.
 FROM alpine:3.20 AS opencodeasset
-ARG OPENCODE_VERSION=v2.2.5
-ARG OPENCODE_SHA256_LINUX_X64=92690eee07a680d3cb760ca02ba43878de9eab1b4e5d5dfae8795518c53628f4
-ARG OPENCODE_SHA256_LINUX_ARM64=f8c5a82075fede9b5b044ed6c8a6d13ad807a7e62caea1cd0a878adef49eb053
+ARG OPENCODE_VERSION=v2.5.1
+ARG OPENCODE_SHA256_LINUX_X64=1619d2272a1431b2fe3404a630d916b358979af24de908b1edf01048f849e308
+ARG OPENCODE_SHA256_LINUX_ARM64=c9d41425539eb25d55270ef97ab8ea24275f533d34d2eb08ce7101fb41207b14
 ARG TARGETARCH=amd64
 RUN apk add --no-cache curl \
     && case "${TARGETARCH}" in \

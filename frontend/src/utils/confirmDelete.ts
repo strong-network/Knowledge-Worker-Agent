@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Session } from '../api'
+import { fetchChatMemory } from '../api'
 
 /**
  * The chat-delete confirmation, in one place so both call sites ask the same
@@ -18,21 +19,37 @@ import type { Session } from '../api'
  * So when notes exist the confirmation states that they are kept and offers to
  * remove them in the same action. When there are none — every workspace that
  * has not enabled day notes — nothing extra is asked.
+ *
+ * Notes KWA learned in the chat in the background are forgotten with it unless
+ * the user keeps them; the question comes only when there are some.
  */
-export function confirmChatDelete(
+export async function confirmChatDelete(
+  id: string,
   session: Pick<Session, 'note_count' | 'shared' | 'guest_count'> | undefined,
   prompt = 'Delete this chat?',
-): { ok: boolean; deleteNotes: boolean } {
+): Promise<{ ok: boolean; deleteNotes: boolean; forgetMemory: boolean }> {
+  // Asked first, so the questions follow one another without a wait.
+  const learned = await fetchChatMemory(id).then(d => d.learned, () => 0)
+
   // Deleting a shared chat revokes other people's access, so the
   // confirmation says so. It counts who opened it and names no one.
   if (session?.shared) {
     prompt += `\n\nIt is currently shared${openedBy(session.guest_count || 0, ', and has been')}. ` +
       'Everyone you shared it with will lose access immediately, and the chat and its history will be deleted.'
   }
-  if (!confirm(prompt)) return { ok: false, deleteNotes: false }
+  if (!confirm(prompt)) return { ok: false, deleteNotes: false, forgetMemory: false }
+
+  // What KWA learned there goes too unless the user says otherwise: OK, the
+  // default button, forgets it. Notes the user asked for or wrote stay.
+  const them = learned === 1 ? 'it' : 'them'
+  const forgetMemory = learned > 0 && confirm(
+    `Also forget the ${learned === 1 ? 'thing' : `${learned} things`} KWA learned in this chat?\n\n` +
+      `OK — forget ${them}.\n` +
+      `Cancel — keep ${them} in your memory.`,
+  )
 
   const notes = session?.note_count || 0
-  if (notes < 1) return { ok: true, deleteNotes: false }
+  if (notes < 1) return { ok: true, deleteNotes: false, forgetMemory }
 
   const deleteNotes = confirm(
     `This chat has ${notes} day note${notes === 1 ? '' : 's'} summarising what was worked on.\n\n` +
@@ -41,7 +58,7 @@ export function confirmChatDelete(
       'OK — delete the notes too.\n' +
       'Cancel — keep the notes.',
   )
-  return { ok: true, deleteNotes }
+  return { ok: true, deleteNotes, forgetMemory }
 }
 
 function openedBy(n: number, lead: string): string {

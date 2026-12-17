@@ -16,7 +16,7 @@ const providers = useProvidersStore()
 // What Default/Thinking resolve to for this workspace: the providers'
 // nominations when there are any, the Claude heuristic otherwise.
 const defaultModel = computed(() =>
-  resolvePreset('default', sessionsStore.models, providers.presets),
+  resolvePreset('default', sessionsStore.models, providers.presets, providers.serverDefault),
 )
 const thinkingModel = computed(() =>
   resolvePreset('thinking', sessionsStore.models, providers.presets),

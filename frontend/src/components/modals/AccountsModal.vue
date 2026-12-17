@@ -16,6 +16,9 @@ import {
   setProviderKey,
   removeProviderKey,
   signOutProvider,
+  startProviderSignIn,
+  completeProviderSignIn,
+  cancelProviderSignIn,
   probeProvider,
   setProviderEndpoint,
   type GitHubPatStatus,
@@ -81,12 +84,21 @@ function statusFor(p: ModelProvider): { dot: string; text: string } {
     return { dot: 'err', text: 'Signed in, but unreachable' }
   }
   if (p.authenticated) {
+    if (p.authType === 'oidc') {
+      return { dot: 'ok', text: p.signIn?.account ? `Signed in as ${p.signIn.account}` : 'Signed in' }
+    }
     return { dot: 'ok', text: p.authMethod === 'key' ? 'Connected with an API key' : 'Connected' }
   }
   if (p.authType === 'managed') {
     return { dot: 'pending', text: 'Waiting for your administrator' }
   }
   if (p.authType === 'user-key') return { dot: 'off', text: 'No key saved' }
+  if (p.authType === 'oidc') {
+    if (p.reason === 'sign-in-expired') return { dot: 'err', text: 'Needs sign-in' }
+    if (p.reason === 'config-invalid') return { dot: 'err', text: "Can't be signed in to" }
+    return { dot: 'off', text: 'Not signed in' }
+  }
+  if (p.authType === 'unsupported') return { dot: 'off', text: 'Not available' }
   return { dot: 'off', text: 'Not connected' }
 }
 
@@ -184,6 +196,7 @@ const keyBusy = ref(false)
 const keyError = ref('')
 
 function startKeyEdit(p: ModelProvider) {
+  void cancelSignIn()
   keyEditing.value = p.id
   keyValue.value = ''
   keyError.value = ''
@@ -230,6 +243,73 @@ async function removeKey(p: ModelProvider) {
     keyError.value = e?.message || String(e)
   } finally {
     keyBusy.value = false
+  }
+}
+
+// ── OpenID Connect sign-in (oidc providers) ──
+//
+// The browser is on another machine than the workspace, so it always lands on
+// a page that won't load, and the user pastes that address back. All three
+// steps show at once, as in the connector sign-in sheet. One row at a time.
+const signInFor = ref('')
+const signInURL = ref('')
+const signInRedirect = ref('')
+const signInAddress = ref('')
+const signInBusy = ref(false)
+const signInError = ref('')
+
+function resetSignIn() {
+  signInFor.value = ''
+  signInURL.value = ''
+  signInRedirect.value = ''
+  signInAddress.value = ''
+  signInError.value = ''
+}
+
+async function cancelSignIn() {
+  const id = signInFor.value
+  resetSignIn()
+  if (id) await cancelProviderSignIn(id).catch(() => {})
+}
+
+async function startSignIn(p: ModelProvider) {
+  cancelKeyEdit()
+  if (signInFor.value && signInFor.value !== p.id) await cancelSignIn()
+  resetSignIn()
+  signInFor.value = p.id
+  signInBusy.value = true
+  try {
+    const res = await startProviderSignIn(p.id)
+    if (res.error || !res.url) {
+      signInError.value = res.error || 'The sign-in could not start.'
+      return
+    }
+    signInURL.value = res.url
+    signInRedirect.value = res.redirectUri || ''
+  } catch (e: any) {
+    signInError.value = e?.message || String(e)
+  } finally {
+    signInBusy.value = false
+  }
+}
+
+async function finishSignIn(p: ModelProvider) {
+  const address = signInAddress.value.trim()
+  if (!address || signInBusy.value) return
+  signInBusy.value = true
+  signInError.value = ''
+  try {
+    const res = await completeProviderSignIn(p.id, address)
+    if (res.error) {
+      signInError.value = res.error
+      return
+    }
+    resetSignIn()
+    await providers.refresh()
+  } catch (e: any) {
+    signInError.value = e?.message || String(e)
+  } finally {
+    signInBusy.value = false
   }
 }
 
@@ -440,6 +520,7 @@ async function removeGitHubPat() {
           <div class="acc-sub">
             <span class="dot" :class="statusFor(p).dot" /> {{ statusFor(p).text }}
           </div>
+          <div v-if="p.authNote" class="acc-help">{{ p.authNote }}</div>
           <div v-if="p.help || p.helpUrl" class="acc-help">
             {{ p.help }}
             <a
@@ -484,6 +565,12 @@ async function removeGitHubPat() {
               @click="startKeyEdit(p)"
             >
               {{ p.authMethod === 'key' ? 'Replace key' : 'Use an API key' }}
+            </button>
+          </template>
+          <!-- Knowledge Worker Agent signs in to an OpenID Connect provider itself. -->
+          <template v-else-if="p.authType === 'oidc' && p.reason !== 'config-invalid' && signInFor !== p.id">
+            <button :class="p.authenticated ? 'btn-secondary' : 'btn-connect'" @click="startSignIn(p)">
+              {{ p.authenticated ? 'Re-authenticate' : 'Sign in' }}
             </button>
           </template>
           <!-- A config-declared provider the user supplies a key for. -->
@@ -537,6 +624,44 @@ async function removeGitHubPat() {
       </div>
 
       <div v-if="actionError" class="acc-error">{{ actionError }}</div>
+
+      <div v-if="signInFor === p.id" class="gh-form">
+        <div class="gh-label">Sign in to {{ p.label }}</div>
+        <p v-if="signInBusy && !signInURL" class="gh-help">Preparing the sign-in…</p>
+        <template v-else-if="signInURL">
+          <ol class="gh-help signin-steps">
+            <li>
+              <a :href="signInURL" target="_blank" rel="noopener noreferrer">Open the sign-in page</a>
+              and sign in.
+            </li>
+            <li>
+              Your browser then shows a page that won't load<template v-if="signInRedirect">, at an address
+              starting with <code>{{ signInRedirect }}</code></template>. That's expected.
+            </li>
+            <li>Copy that whole address and paste it here.</li>
+          </ol>
+          <div class="gh-input-row">
+            <label class="sr-only" :for="`signin-${p.id}`">Address your browser landed on</label>
+            <input
+              :id="`signin-${p.id}`"
+              v-model="signInAddress"
+              class="gh-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              :placeholder="signInRedirect ? `${signInRedirect}?code=…` : 'Paste the address'"
+              :disabled="signInBusy"
+              @keydown.enter.prevent="finishSignIn(p)"
+            />
+            <button class="btn-primary" :disabled="signInBusy || !signInAddress.trim()" @click="finishSignIn(p)">
+              {{ signInBusy ? 'Signing in…' : 'Sign in' }}
+            </button>
+            <button class="btn-link" :disabled="signInBusy" @click="cancelSignIn">Cancel</button>
+          </div>
+        </template>
+        <div v-if="signInError" class="gh-error">{{ signInError }}</div>
+        <button v-if="signInError && !signInURL" class="btn-link" @click="cancelSignIn">Close</button>
+      </div>
 
       <div v-if="keyEditing === p.id" class="gh-form">
         <label class="gh-label" :for="`key-${p.id}`">API key for {{ p.label }}</label>
@@ -891,6 +1016,8 @@ async function removeGitHubPat() {
 }
 .gh-help a { color: var(--accent); text-decoration: none; }
 .gh-help a:hover { text-decoration: underline; }
+.signin-steps { padding-left: 18px; }
+.signin-steps li { margin-bottom: 2px; }
 .gh-input-row { display: flex; gap: 8px; align-items: center; }
 .gh-input {
   flex: 1; min-width: 0;

@@ -30,23 +30,45 @@ import (
 // result only when it is the program's one call, or when it failed (the
 // program's output then holds the error).
 //
-// A program that calls nothing is plain computation and stays one row.
+// A program that calls nothing is plain computation and stays one row. A
+// successful `search`, which looks up connector tools in Code Mode's catalog,
+// gets no row: the catalog lists only connectors, so the model searches before
+// nearly every connector call, and the call that follows says more.
 
 // codeModeTool is the 2.x tool that runs a Code Mode program.
 const codeModeTool = "execute"
 
+// codeModeSearch is Code Mode's function that looks up tools in its catalog.
+const codeModeSearch = "search"
+
 // codeModeCalls returns the rows standing in for one finished `execute` call:
-// one per call its program made, or nil when it made none and the call should
-// be shown as itself.
+// one per call its program made, none for a program that only looked up tools,
+// or nil when it made no calls and the call should be shown as itself.
 func codeModeCalls(callID, sid string, state map[string]any, output string) []*Event {
 	calls := codeModeToolCalls(state)
+	hidden := hiddenCalls(callID, sid, output)
 	if len(calls) == 0 {
-		return nil
+		if len(hidden) == 0 {
+			return nil
+		}
+		return hidden
 	}
-	rows := make([]*Event, 0, len(calls))
+	shown := 0
+	for _, c := range calls {
+		if !isToolSearch(c) {
+			shown++
+		}
+	}
+	if shown == 0 && len(hidden) == 0 {
+		if codeModeFailed(state) {
+			return nil
+		}
+		return []*Event{}
+	}
+	rows := make([]*Event, 0, shown+len(hidden))
 	for i, c := range calls {
 		name := strings.TrimSpace(strOr(c, "tool"))
-		if name == "" {
+		if name == "" || isToolSearch(c) {
 			continue
 		}
 		args, _ := c["input"].(map[string]any)
@@ -59,15 +81,83 @@ func codeModeCalls(callID, sid string, state map[string]any, output string) []*E
 			Success:   ok,
 			SessionID: sid,
 		}
-		if !ok || len(calls) == 1 {
+		if !ok || shown == 1 {
 			row.Output = output
 		}
-		if !ok && isPermissionDenied(output) {
-			row.Kind = "tool_blocked"
+		if !ok {
+			if ns, tool, isConnector := strings.Cut(name, "."); isConnector && ns != "opencode" && AccessHint != nil {
+				row.Hint = AccessHint(ns, tool)
+			}
+			if row.Hint != "" || isPermissionDenied(output) {
+				row.Kind = "tool_blocked"
+			}
 		}
 		rows = append(rows, row)
 	}
+	return append(rows, hidden...)
+}
+
+// AccessHint says where a refused call of a connector's tool can be allowed,
+// or "" when its Access setting doesn't refuse it. The connector settings
+// provide it.
+var AccessHint func(server, tool string) string
+
+// MicrosoftRefusal says why Microsoft refused a call to a connector KWA keeps
+// the Microsoft sign-in for, or "" when it keeps none for it. The connector
+// sign-in provides it.
+var MicrosoftRefusal func(server string) string
+
+// refusalHint explains a failed call whose error misleads. A Microsoft server
+// answers a call it refuses, such as one a Conditional Access policy blocks,
+// with a 401; opencode then starts a sign-in of its own, which can't read
+// Microsoft Entra's metadata, and reports that failure instead: "Issuer
+// mismatch in authorization server metadata", naming login.microsoftonline.com.
+func refusalHint(server, output string) string {
+	if MicrosoftRefusal == nil || !strings.Contains(output, "Issuer mismatch") || !strings.Contains(output, "login.microsoftonline.com") {
+		return ""
+	}
+	return MicrosoftRefusal(server)
+}
+
+// unknownTool matches Code Mode's answer to a call of a tool that isn't in its
+// catalog: "Unknown tool 'server.tool'".
+var unknownTool = regexp.MustCompile(`Unknown tool '([^'.\s]+)\.([^'\s]+)'`)
+
+// hiddenCalls are the calls a program made to connector tools an Access
+// setting keeps out of the catalog. They aren't among the program's calls,
+// only in its output, as unknown tools; a name the model made up isn't one.
+func hiddenCalls(callID, sid, output string) []*Event {
+	if AccessHint == nil || !strings.Contains(output, "Unknown tool") {
+		return nil
+	}
+	var rows []*Event
+	seen := map[string]bool{}
+	for _, m := range unknownTool.FindAllStringSubmatch(output, -1) {
+		ns, tool := m[1], m[2]
+		if ns == "opencode" || seen[ns+"."+tool] {
+			continue
+		}
+		seen[ns+"."+tool] = true
+		hint := AccessHint(ns, tool)
+		if hint == "" {
+			continue
+		}
+		rows = append(rows, &Event{
+			Kind:      "tool_blocked",
+			CallID:    callID + "/hidden/" + strconv.Itoa(len(rows)),
+			Tool:      codeModeToolName(ns + "." + tool),
+			Output:    "Turned off by the connector's Access setting.",
+			Hint:      hint,
+			SessionID: sid,
+		})
+	}
 	return rows
+}
+
+// isToolSearch reports whether a call is a successful lookup in Code Mode's
+// catalog. A failed one keeps its row.
+func isToolSearch(c map[string]any) bool {
+	return strings.TrimSpace(strOr(c, "tool")) == codeModeSearch && strOr(c, "status") == "completed"
 }
 
 // codeModeToolCalls reads the calls a program made out of the tool state. The

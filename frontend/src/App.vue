@@ -10,16 +10,26 @@ import { useChatStore } from './stores/chat'
 import { useProvidersStore } from './stores/providers'
 import { useShareStore } from './stores/share'
 import { useOnboardingStore } from './stores/onboarding'
+import { useFoldersStore } from './stores/folders'
+import { useTabsStore } from './stores/tabs'
+import { useStatusStore } from './stores/status'
+import { useTodayStore } from './stores/today'
+import { useRemindersStore } from './stores/reminders'
+import { useMemoryStore } from './stores/memory'
 import { BACKEND_UNAVAILABLE_EVENT, checkBackendReady, fetchActiveStreams } from './api'
 import MigrationBanner from './components/MigrationBanner.vue'
 import DiskSpaceBanner from './components/DiskSpaceBanner.vue'
+import WorkspaceUpdateBanner from './components/WorkspaceUpdateBanner.vue'
 import { useActivityMonitor } from './composables/useActivityMonitor'
+import { startAnalytics } from './analytics'
 import AppSidebar from './components/sidebar/AppSidebar.vue'
 import ChatView from './components/chat/ChatView.vue'
 import ProjectView from './components/chat/ProjectView.vue'
 import ScheduledTasksView from './components/scheduled/ScheduledTasksView.vue'
 import ArtifactsView from './components/artifacts/ArtifactsView.vue'
 import SearchView from './components/search/SearchView.vue'
+import TabStrip from './components/TabStrip.vue'
+import TodayPage from './components/today/TodayPage.vue'
 import ModalHost from './components/modals/ModalHost.vue'
 import ToastNotification from './components/ToastNotification.vue'
 import BackendDownPage from './components/BackendDownPage.vue'
@@ -154,17 +164,37 @@ async function bootstrapApp() {
 
   providers.start()
   await sessionsStore.loadModels()
+  // A sign-in, a sign-out or a key changes which models can run, wherever it
+  // happened, and the server's presets change once it has listed them.
+  watch(
+    () => [providers.usable.map((p) => p.id).join(','), JSON.stringify(providers.presets), providers.serverDefault].join('|'),
+    () => void sessionsStore.loadModels(),
+  )
   await sessionsStore.loadAgents()
-  await sessionsStore.loadSessions()
+  // Together, so no chat shows in Recent before its folder is known.
+  await Promise.all([sessionsStore.loadSessions(), useFoldersStore().load()])
   // Not awaited: a badge must never hold up the first paint, and a failure
   // here should cost nothing but the badge.
   void ui.refreshTidyCount()
-  // Auto-select first session or create one
-  if (sessionsStore.sessions.length > 0 && !sessionsStore.currentSessionId) {
+  // This window's tabs come back, or the last saved set. A new window shows
+  // Today; a reload shows what it showed, and with no chat tab left, the most
+  // recent chat opens, or a new one.
+  const { chat: restored, today } = useTabsStore().start()
+  if (restored) {
+    await sessionsStore.switchSession(restored)
+  } else if (today) {
+    // Today needs no open chat.
+  } else if (sessionsStore.sessions.length > 0 && !sessionsStore.currentSessionId) {
     await sessionsStore.switchSession(sessionsStore.sessions[0].id)
   } else if (sessionsStore.sessions.length === 0) {
     await sessionsStore.createSession({ name: 'New Chat' })
   }
+  // Markers for every chat's state, on the tabs and in the chat list, and
+  // what Today shows.
+  useStatusStore().start()
+  useRemindersStore().start()
+  void useMemoryStore().load()
+  useTodayStore().start()
 
   // Re-attach to any sessions whose work is still running on the
   // server (survives page reload). The dispatcher kept the process alive
@@ -193,6 +223,8 @@ async function bootstrapApp() {
   startBackendHealthMonitor()
   // The setup guide or what's new, if either has something to say.
   void useOnboardingStore().check()
+  // Usage analytics, if the server has it on. Never in the other windows.
+  void startAnalytics(() => ui.activeModal || ui.activeView)
 }
 
 onMounted(async () => {
@@ -221,9 +253,12 @@ onBeforeUnmount(() => {
     <AppSidebar />
     <div id="sidebar-overlay" :class="{ show: ui.sidebarOpen }" @click="ui.closeSidebar()" />
     <main id="main">
+      <TabStrip v-if="appBootstrapped" />
       <MigrationBanner />
       <DiskSpaceBanner />
-      <ProjectView v-if="ui.activeView === 'project'" />
+      <WorkspaceUpdateBanner />
+      <TodayPage v-if="ui.activeView === 'today'" />
+      <ProjectView v-else-if="ui.activeView === 'project'" />
       <ScheduledTasksView v-else-if="ui.activeView === 'scheduled'" />
       <ArtifactsView v-else-if="ui.activeView === 'artifacts'" />
       <SearchView v-else-if="ui.activeView === 'search'" />

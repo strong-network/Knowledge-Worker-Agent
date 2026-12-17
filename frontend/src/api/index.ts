@@ -103,6 +103,10 @@ export interface Session {
   expires_at?: number
   // Side chats: the chat this one was started from ('' for other chats).
   parent_id?: string
+  // Chat folders: the user's own folder the chat is in ('' for Starred or
+  // Recent), and its last message (RFC 3339), which the chat list sorts by.
+  folder_id?: string
+  activity_at?: string
 }
 
 /**
@@ -350,6 +354,8 @@ export async function fetchSessions(): Promise<Session[]> {
     temporary: s.temporary === true,
     expires_at: s.temporary === true ? Date.now() + (s.expires_in || 0) * 1000 : undefined,
     parent_id: s.parent_id || '',
+    folder_id: s.folder_id || '',
+    activity_at: s.activity_at || s.updated_at || '',
   }))
 }
 
@@ -424,6 +430,76 @@ export async function setSessionTemporary(id: string, temporary: boolean): Promi
   return data
 }
 
+// Chat folders: the user's own folders in the chat list. A chat is in Starred,
+// one of these, or Recent.
+export type FolderColor = 'teal' | 'purple' | 'magenta' | 'brown' | 'slate' | 'grey'
+export const FOLDER_COLORS: FolderColor[] = ['teal', 'purple', 'magenta', 'brown', 'slate', 'grey']
+
+export interface ChatFolder {
+  id: string
+  name: string
+  color: FolderColor
+  created_at: string
+}
+
+/** Where a chat can be moved: Starred, a folder's ID, or '' for Recent. */
+export type FolderTarget = 'starred' | string
+
+async function folderRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new SessionError(res.status, data.error || res.statusText)
+  return data as T
+}
+
+export async function fetchFolders(): Promise<ChatFolder[]> {
+  const data = await folderRequest<{ folders?: ChatFolder[] }>('GET', '/api/folders')
+  return Array.isArray(data.folders) ? data.folders : []
+}
+
+export function createFolder(name: string, color: FolderColor): Promise<ChatFolder> {
+  return folderRequest('POST', '/api/folders', { name, color })
+}
+
+export function updateFolder(id: string, change: { name?: string; color?: FolderColor }): Promise<ChatFolder> {
+  return folderRequest('PATCH', `/api/folders/${encodeURIComponent(id)}`, change)
+}
+
+export function deleteFolder(id: string): Promise<{ moved: number }> {
+  return folderRequest('DELETE', `/api/folders/${encodeURIComponent(id)}`)
+}
+
+export async function moveChat(sessionId: string, folder: FolderTarget): Promise<void> {
+  await folderRequest('PUT', `/api/sessions/${encodeURIComponent(sessionId)}/folder`, { folder })
+}
+
+/** A chat's state for the chat list and the tabs. */
+export interface ChatActivity {
+  session_id: string
+  // Last activity in unix seconds; absent when it's before `since`.
+  activity_at?: number
+  // With activity_at: the assistant has replied in the chat.
+  replied?: boolean
+  running: boolean
+  waiting: boolean
+  // What a waiting chat waits for: the agent's first question, or the
+  // connector to sign in to.
+  question?: string
+  sign_in?: string
+}
+
+/** Chats with activity since `since` (unix seconds), and every running or waiting turn. */
+export async function fetchChatActivity(since: number): Promise<{ now: number; sessions: ChatActivity[] }> {
+  const data = await folderRequest<{ now?: number; sessions?: ChatActivity[] }>(
+    'GET', `/api/sessions/activity${since ? `?since=${since}` : ''}`,
+  )
+  return { now: data.now ?? 0, sessions: Array.isArray(data.sessions) ? data.sessions : [] }
+}
+
 /**
  * Deletes a chat.
  *
@@ -432,8 +508,11 @@ export async function setSessionTemporary(id: string, temporary: boolean): Promi
  * them in the same action -- the consent path for deleting a chat *because of
  * what is in it*, where a surviving summary would defeat the deletion.
  */
-export async function deleteSession(id: string, deleteNotes = false): Promise<void> {
-  const q = deleteNotes ? '?notes=delete' : ''
+export async function deleteSession(id: string, deleteNotes = false, forgetMemory = false): Promise<void> {
+  const params = new URLSearchParams()
+  if (deleteNotes) params.set('notes', 'delete')
+  if (forgetMemory) params.set('memory', 'forget')
+  const q = params.toString() ? `?${params}` : ''
   const res = await fetch(`${BASE}/api/sessions/${id}${q}`, { method: 'DELETE' })
   if (!res.ok) throw new Error(`Failed to delete session: ${res.statusText}`)
 }
@@ -751,6 +830,57 @@ export async function fetchVersionInfo(): Promise<VersionInfo> {
   return res.json()
 }
 
+// ── Usage analytics ──
+// Whether the main page loads Pendo, and with which IDs. The IDs are hashes:
+// the server never sends the owner's name or email address.
+export interface AnalyticsConfig {
+  enabled: boolean
+  reason?: string
+  appId?: string
+  host?: string
+  visitor?: {
+    id: string
+    person_id?: string
+    kwa_version: string
+    central_config: boolean
+    config_project: string
+  }
+  account?: { id: string; platform: string }
+}
+
+export async function fetchAnalyticsConfig(): Promise<AnalyticsConfig> {
+  const res = await fetch(`${BASE}/api/analytics`)
+  if (!res.ok) return { enabled: false, reason: `HTTP ${res.status}` }
+  return res.json()
+}
+
+// ── Workspace update ──
+// Whether the platform has a newer image for this workspace, from the owner's
+// unread notifications in the SecurSpaces console.
+export interface WorkspaceUpdate {
+  available: boolean
+  reason?: string
+  id?: string
+  tag?: string
+  at?: string
+  console_url?: string
+}
+
+export async function fetchWorkspaceUpdate(): Promise<WorkspaceUpdate> {
+  const res = await fetch(`${BASE}/api/workspace/update`, { cache: 'no-store' })
+  if (!res.ok) return { available: false, reason: `HTTP ${res.status}` }
+  return res.json()
+}
+
+export async function dismissWorkspaceUpdate(id: string): Promise<void> {
+  const res = await fetch(`${BASE}/api/workspace/update/dismiss`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }),
+  })
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Couldn't dismiss it. Try again.")
+}
+
 // ── Diagnostics ──
 // Read-only troubleshooting data. The server redacts credentials before
 // anything reaches here.
@@ -811,6 +941,8 @@ export interface DiagnosticsReport {
       note?: string
       checked_at?: string
       models: number
+      auth_note?: string
+      sign_in?: { account?: string; expires_at?: string; refreshed_at?: string; error?: string }
     }[]
     model_count: number
     default_model: string
@@ -827,6 +959,25 @@ export interface DiagnosticsReport {
   telemetry: {
     collectors: DiagnosticsCollector[]
     problems: { provider: string; error: string }[]
+  }
+  // Older servers omit it.
+  analytics?: { enabled: boolean; reason?: string; account?: string; host?: string }
+  // Memory and reminders, in counts.
+  assistant?: {
+    memory: 'on' | 'off' | 'off_admin'
+    notes_added: number
+    notes_asked: number
+    notes_learned: number
+    notes_proposed: number
+    changes: number
+    read_failing: number
+    read_error?: string
+    reminders: number
+    outlook: '' | 'ask' | 'always' | 'never'
+    outlook_connected: boolean
+    outlook_failing: number
+    profile?: 'in_use' | 'off' | 'not_connected' | 'not_read'
+    profile_error?: string
   }
   settings: { name: string; value: string; from?: string }[]
   old_settings: string[]
@@ -1652,9 +1803,21 @@ export interface McpServer {
   // From Knowledge Worker Agent's own catalogue (the starter set and GitHub).
   builtin?: boolean
   // The Microsoft sign-in Knowledge Worker Agent keeps for the server: its
-  // account, and why its last refresh was refused, if it was.
-  microsoft?: { account?: string; failed?: string }
+  // account, why the connector can't use it, if it can't, and how many
+  // connectors the sign-in covers.
+  microsoft?: { account?: string; failed?: string; shared?: number }
+  // The connectors that sign in with the same Microsoft app, shown as one row,
+  // and the app's sign-in, which a connector turned on joins without signing
+  // in again.
+  group?: McpServerGroup
   [key: string]: any
+}
+
+export interface McpServerGroup {
+  id: string
+  label: string
+  account?: string
+  failed?: string
 }
 
 export interface McpAddRequest {
@@ -1769,6 +1932,20 @@ export async function setMcpServerEnabled(name: string, enabled: boolean): Promi
   }
 }
 
+// Turns several connectors on or off with one change, such as every connector
+// of a Microsoft sign-in.
+export async function setMcpServersEnabled(names: string[], enabled: boolean): Promise<void> {
+  const res = await fetch(`${BASE}/api/mcp/enabled`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ names, enabled }),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }))
+    throw new Error(err.error || 'Failed to update connectors')
+  }
+}
+
 // ── MCP personal API keys ──
 
 async function mcpKeyCall(method: 'PUT' | 'DELETE', name: string, key?: string): Promise<void> {
@@ -1875,6 +2052,63 @@ export async function submitMcpAuthCallback(
   return res.json()
 }
 
+// ── Connector Access ──
+// Whether the agent may use only a connector's tools that read, all of them,
+// or the user's own choice. opencode enforces it from the next message.
+
+export type AccessPreset = 'read' | 'write' | 'custom'
+
+export interface AccessTool {
+  name: string
+  title?: string
+  description?: string
+  // Whether the tool only reads, and what says so: the connector's
+  // configuration, the server, or nothing (then it counts as making changes).
+  reads: boolean
+  source: 'config' | 'server' | 'unknown'
+}
+
+export interface ConnectorAccess {
+  name: string
+  label: string
+  preset: AccessPreset
+  // What the setting allows; for 'write', every tool.
+  allow: string[]
+  // 'read' when the administrator allows reading only.
+  max?: string
+  // What the tools that make changes do, for the confirmation.
+  changes?: string
+  tools: AccessTool[]
+  listed?: string
+  list_error?: string
+}
+
+async function accessRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || res.statusText)
+  return data as T
+}
+
+/** Every connector with an Access setting, by name: its setting and any cap. */
+export async function fetchAccessSummary(): Promise<Record<string, { preset: AccessPreset; max?: string }>> {
+  const data = await accessRequest<{ connectors?: Record<string, { preset: AccessPreset; max?: string }> }>('GET', '/api/mcp/access')
+  return data.connectors || {}
+}
+
+export function fetchConnectorAccess(name: string): Promise<ConnectorAccess> {
+  return accessRequest('GET', `/api/mcp/servers/${encodeURIComponent(name)}/access`)
+}
+
+export function saveConnectorAccess(name: string, preset: AccessPreset, allow?: string[]): Promise<ConnectorAccess> {
+  return accessRequest('PUT', `/api/mcp/servers/${encodeURIComponent(name)}/access`,
+    preset === 'custom' ? { preset, allow: allow || [] } : { preset })
+}
+
 export async function logoutMcpServer(name: string): Promise<{ ok: boolean; error?: string }> {
   const res = await fetch(`${BASE}/api/mcp/servers/${encodeURIComponent(name)}/logout`, { method: 'POST' })
   return res.json()
@@ -1906,13 +2140,38 @@ export interface LoginInfo {
 
 // How a provider is authenticated. Determines which Accounts row is rendered:
 // the two built-ins keep their own login flows, `user-key` gets a key field,
-// and `managed` is read-only status because the platform supplies the key.
-export type ProviderAuthType = 'oauth-device' | 'chatgpt-oauth' | 'gcloud-adc' | 'user-key' | 'managed'
+// `managed` is read-only status because the platform supplies the key, `oidc`
+// signs in through Knowledge Worker Agent's own sign-in, and `unsupported` is
+// an artifact's type this version doesn't know.
+export type ProviderAuthType =
+  | 'oauth-device'
+  | 'chatgpt-oauth'
+  | 'gcloud-adc'
+  | 'user-key'
+  | 'managed'
+  | 'oidc'
+  | 'unsupported'
 
 // Why a provider is not authenticated. `secret-not-provisioned` is the one that
 // matters: telling a user to sign in to a managed provider is advice they
 // cannot act on.
-export type ProviderReason = 'not-signed-in' | 'no-key' | 'secret-not-provisioned'
+export type ProviderReason =
+  | 'not-signed-in'
+  | 'no-key'
+  | 'secret-not-provisioned'
+  | 'sign-in-expired'
+  | 'config-invalid'
+  | 'unsupported-auth'
+
+/** An `oidc` provider's sign-in. Never a token. */
+export interface ProviderSignIn {
+  account?: string
+  /** RFC 3339: when the token in use expires. */
+  expiresAt?: string
+  refreshedAt?: string
+  /** Why the user has to sign in again. */
+  error?: string
+}
 
 export interface ModelProvider {
   id: string
@@ -1920,6 +2179,9 @@ export interface ModelProvider {
   authType: ProviderAuthType
   authenticated: boolean
   reason?: ProviderReason
+  /** Why the provider can't be used yet, in words, when the reason alone doesn't say. */
+  authNote?: string
+  signIn?: ProviderSignIn
   /** Built-ins keep their bespoke sign-in flows; config-declared ones do not. */
   builtin: boolean
   /** Admin-authored help text shown on the row. */
@@ -1985,6 +2247,11 @@ export interface ProviderRegistry {
    * heuristic takes over.
    */
   presets: Record<string, string>
+  /**
+   * The model the server runs for a chat with no model of its own, '' before
+   * models are discovered. Backs Default when nothing is nominated.
+   */
+  defaultModel?: string
 }
 
 export async function fetchProviders(): Promise<ProviderRegistry> {
@@ -2024,6 +2291,29 @@ export async function signOutProvider(id: string): Promise<{ error?: string }> {
     method: 'POST',
   })
   return res.json()
+}
+
+// The sign-in of an `oidc` provider: the page to open, and the address the
+// browser lands on once the user has signed in, which they paste back.
+export async function startProviderSignIn(id: string): Promise<{ url?: string; redirectUri?: string; error?: string }> {
+  const res = await fetch(`${BASE}/api/providers/${encodeURIComponent(id)}/signin`, { method: 'POST' })
+  return res.json()
+}
+
+export async function completeProviderSignIn(
+  id: string,
+  address: string,
+): Promise<{ ok?: boolean; account?: string; error?: string }> {
+  const res = await fetch(`${BASE}/api/providers/${encodeURIComponent(id)}/signin/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ address }),
+  })
+  return res.json()
+}
+
+export async function cancelProviderSignIn(id: string): Promise<void> {
+  await fetch(`${BASE}/api/providers/${encodeURIComponent(id)}/signin/cancel`, { method: 'POST' })
 }
 
 // Chooses a provider's regional endpoint, or 'auto' for the fastest. Choosing
@@ -2823,6 +3113,269 @@ export async function resolveScheduledTaskPending(
 
 export async function fetchScheduledTaskRuns(id: string): Promise<TaskRun[]> {
   const res = await fetch(`${BASE}/api/scheduled-tasks/${id}/runs`)
+  if (!res.ok) throw await scheduledTaskError(res)
+  const data = await res.json()
+  return (data.runs || []) as TaskRun[]
+}
+
+/** A reminder the user asked for. Times are RFC 3339 in its time zone. */
+export interface Reminder {
+  id: string
+  text: string
+  remind_at: string
+  first_at?: string
+  // When the thing itself is due: a date (YYYY-MM-DD) or a time.
+  due_at?: string
+  time_zone: string
+  repeat: 'none' | 'daily' | 'weekdays' | 'weekly'
+  state: 'pending' | 'due' | 'snoozed' | 'done' | 'cancelled'
+  // The chat and turn the agent added it in.
+  session_id?: string
+  turn_id?: string
+  notified_at?: string
+  // Written out by the server: "Mon 24 Nov 2026, 09:00".
+  when: string
+  due?: string
+  overdue: boolean
+  created_at: string
+  updated_at: string
+  // The user's answer about Outlook: add, skip, or gone when they deleted
+  // the event in Outlook; unset before they answer.
+  outlook?: '' | 'add' | 'skip' | 'gone'
+  // Why the last change to its Outlook event failed.
+  outlook_error?: string
+}
+
+/** Whether reminders can go to Outlook now, and the setting ('' before the first answer). */
+export interface OutlookStatus {
+  available: boolean
+  setting: '' | 'ask' | 'always' | 'never'
+}
+
+export async function fetchOutlook(): Promise<OutlookStatus> {
+  return folderRequest<OutlookStatus>('GET', '/api/reminders/outlook')
+}
+
+export async function setOutlookSetting(setting: OutlookStatus['setting']): Promise<OutlookStatus> {
+  return folderRequest<OutlookStatus>('PUT', '/api/reminders/outlook', { setting })
+}
+
+/** The user's answer for one reminder; setting sets that too. Adding answers once the event is made. */
+export async function answerOutlook(
+  id: string,
+  add: boolean,
+  setting?: OutlookStatus['setting'],
+): Promise<{ reminder: Reminder; outlook: OutlookStatus }> {
+  return folderRequest('POST', `/api/reminders/${encodeURIComponent(id)}/outlook`, { add, setting: setting || '' })
+}
+
+export interface ReminderList {
+  reminders: Reminder[]
+  // A reminder was ever added.
+  used: boolean
+  // The recall server is on, so the agent can add them.
+  tools: boolean
+  time_zone: string
+}
+
+/** The open reminders. */
+export async function fetchReminders(): Promise<ReminderList> {
+  const d = await folderRequest<Partial<ReminderList>>('GET', '/api/reminders')
+  return { reminders: d.reminders || [], used: !!d.used, tools: !!d.tools, time_zone: d.time_zone || '' }
+}
+
+/** The reminders added in a chat, in any state. */
+export async function fetchChatReminders(sessionId: string): Promise<Reminder[]> {
+  const d = await folderRequest<{ reminders?: Reminder[] }>('GET', `/api/reminders?session_id=${encodeURIComponent(sessionId)}`)
+  return d.reminders || []
+}
+
+export type ReminderAction = 'done' | 'move' | 'snooze' | 'edit' | 'cancel' | 'restore'
+
+/** Changes a reminder; restore undoes the last change. Times are RFC 3339 or local YYYY-MM-DDTHH:MM. */
+export async function updateReminder(
+  id: string,
+  action: ReminderAction,
+  change: { remind_at?: string; text?: string; repeat?: string } = {},
+): Promise<Reminder> {
+  const d = await folderRequest<{ reminder: Reminder }>('POST', `/api/reminders/${encodeURIComponent(id)}/update`, { action, ...change })
+  return d.reminder
+}
+
+/** Claims a due reminder's one notification: true for the window that shows it. */
+export async function claimReminderNotice(id: string): Promise<boolean> {
+  const d = await folderRequest<{ claimed?: boolean }>('POST', `/api/reminders/${encodeURIComponent(id)}/notified`)
+  return !!d.claimed
+}
+
+/** Saves the browser's time zone as the owner's. */
+export async function saveTimeZone(timeZone: string): Promise<void> {
+  await folderRequest('PUT', '/api/time-zone', { time_zone: timeZone })
+}
+
+/** A note about the user. */
+export interface MemoryNote {
+  id: number
+  kind: 'preference' | 'fact' | 'decision' | 'activity'
+  // about: every chat gets it (a preference or fact; none from before scopes
+  // means about); topic: a chat gets it when a message matches its triggers.
+  scope?: 'about' | 'topic'
+  // Kept out of anything for people outside the company.
+  internal?: boolean
+  text: string
+  triggers: string
+  importance: number
+  // user: written or edited by the user; asked: the user asked the agent; agent: kept in the background.
+  origin: 'user' | 'asked' | 'agent'
+  session_id?: string
+  chat_title?: string
+  turn_id?: string
+  project_id?: string
+  state: 'active' | 'proposed' | 'superseded' | 'expired' | 'deleted'
+  expires_at?: string
+  superseded_by?: number
+  // For a proposal: the note it would replace.
+  replaces?: number
+  created_at: string
+  updated_at: string
+}
+
+/** A change memory made on its own, for Undo. */
+export interface MemoryChange {
+  id: number
+  // learned: a batch, such as learning from past chats, with count notes.
+  action: 'added' | 'replaced' | 'learned'
+  count?: number
+  entry_id: number
+  replaced_id?: number
+  session_id?: string
+  chat_title?: string
+  undone: boolean
+  created_at: string
+  note?: MemoryNote
+  replaced?: MemoryNote
+}
+
+export interface MemoryState {
+  notes: MemoryNote[]
+  // The administrator left memory on.
+  available: boolean
+  // Let KWA remember things.
+  on: boolean
+  // The recall server is on, so the agent can keep notes.
+  tools: boolean
+  microsoft: MicrosoftProfileState
+  learn: LearnState
+}
+
+/** The user's Microsoft profile, read by KWA while the People connector is on. */
+export interface MicrosoftProfileState {
+  available: boolean
+  use: boolean
+  profile?: { title?: string; department?: string; manager?: string; manager_title?: string; read_at: string }
+}
+
+/** Learning from past chats: once, when the user starts it. */
+export interface LearnState {
+  state: '' | 'running' | 'done' | 'failed'
+  chats?: number
+  read?: number
+  notes?: number
+  error?: string
+  done_at?: string
+  offered: boolean
+  days: number
+}
+
+const NO_LEARN: LearnState = { state: '', offered: false, days: 30 }
+
+export async function fetchMemory(): Promise<MemoryState> {
+  const d = await folderRequest<Partial<MemoryState>>('GET', '/api/memory')
+  return {
+    notes: d.notes || [], available: d.available !== false, on: !!d.on, tools: !!d.tools,
+    microsoft: d.microsoft || { available: false, use: true },
+    learn: d.learn || NO_LEARN,
+  }
+}
+
+export async function setMicrosoftProfile(use: boolean): Promise<MicrosoftProfileState> {
+  return folderRequest<MicrosoftProfileState>('PUT', '/api/memory/microsoft', { use })
+}
+
+export async function fetchLearning(): Promise<LearnState> {
+  return folderRequest<LearnState>('GET', '/api/memory/learn')
+}
+
+/** Starts learning from past chats; fails with the reason when it can't. */
+export async function startLearning(): Promise<LearnState> {
+  return folderRequest<LearnState>('POST', '/api/memory/learn')
+}
+
+/** What adding or editing a note sets. Without triggers, KWA takes them from the text. */
+export interface MemoryNoteChange {
+  kind?: MemoryNote['kind']
+  scope?: 'about' | 'topic'
+  text?: string
+  triggers?: string
+  internal?: boolean
+}
+
+export async function addMemoryNote(note: MemoryNoteChange & { kind: MemoryNote['kind']; text: string }): Promise<MemoryNote> {
+  return (await folderRequest<{ note: MemoryNote }>('POST', '/api/memory/entries', note)).note
+}
+
+export async function editMemoryNote(id: number, change: MemoryNoteChange): Promise<MemoryNote> {
+  return (await folderRequest<{ note: MemoryNote }>('PUT', `/api/memory/entries/${id}`, change)).note
+}
+
+export async function deleteMemoryNote(id: number): Promise<MemoryNote> {
+  return (await folderRequest<{ note: MemoryNote }>('POST', `/api/memory/entries/${id}/delete`)).note
+}
+
+export async function restoreMemoryNote(id: number): Promise<MemoryNote> {
+  return (await folderRequest<{ note: MemoryNote }>('POST', `/api/memory/entries/${id}/restore`)).note
+}
+
+export async function setMemoryOn(on: boolean): Promise<boolean> {
+  return !!(await folderRequest<{ on?: boolean }>('PUT', '/api/memory/settings', { on })).on
+}
+
+/**
+ * The notes kept in a chat, how many notes and reminders it has had in its
+ * context, and how many notes were learned there.
+ */
+export async function fetchChatMemory(sessionId: string): Promise<{ notes: MemoryNote[]; used: number; learned: number }> {
+  const d = await folderRequest<{ notes?: MemoryNote[]; used?: number; learned?: number }>('GET', `/api/memory/chats/${encodeURIComponent(sessionId)}`)
+  return { notes: d.notes || [], used: d.used || 0, learned: d.learned || 0 }
+}
+
+export async function acceptMemoryNote(id: number): Promise<MemoryNote> {
+  return (await folderRequest<{ note: MemoryNote }>('POST', `/api/memory/entries/${id}/accept`)).note
+}
+
+export async function dismissMemoryNote(id: number): Promise<MemoryNote> {
+  return (await folderRequest<{ note: MemoryNote }>('POST', `/api/memory/entries/${id}/dismiss`)).note
+}
+
+/** The changes memory made on its own in the last 30 days, newest first. */
+export async function fetchMemoryHistory(): Promise<MemoryChange[]> {
+  return (await folderRequest<{ changes?: MemoryChange[] }>('GET', '/api/memory/history')).changes || []
+}
+
+export async function undoMemoryChange(id: number): Promise<void> {
+  await folderRequest('POST', `/api/memory/history/${id}/undo`)
+}
+
+export async function forgetAllMemory(): Promise<void> {
+  await folderRequest('POST', '/api/memory/forget-all')
+}
+
+export const MEMORY_EXPORT_URL = `${BASE}/api/memory/export`
+
+/** Every task's runs that started, or stood in for an occurrence, in [from, to). */
+export async function fetchScheduledRunsBetween(from: Date, to: Date): Promise<TaskRun[]> {
+  const q = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() })
+  const res = await fetch(`${BASE}/api/scheduled-tasks/runs?${q}`)
   if (!res.ok) throw await scheduledTaskError(res)
   const data = await res.json()
   return (data.runs || []) as TaskRun[]

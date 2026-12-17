@@ -139,8 +139,21 @@ func newError(code, description string, codes []int, status int) *Error {
 	if e.Code == "" {
 		e.Code = fmt.Sprintf("HTTP %d", status)
 	}
-	e.Expired = code == "invalid_grant"
+	e.Expired = code == "invalid_grant" && !notGranted(e.AADSTS)
 	return e
+}
+
+// NotGranted reports whether Microsoft refused because the app may not ask for
+// this API: an administrator hasn't approved it, or the API isn't in the
+// tenant. The sign-in itself is fine, and other APIs still work.
+func (e *Error) NotGranted() bool { return notGranted(e.AADSTS) }
+
+func notGranted(code int) bool {
+	switch code {
+	case 65001, 65004, 500011, 650052, 650057:
+		return true
+	}
+	return false
 }
 
 // aadsts finds the code in a description that starts "AADSTS65001: ...".
@@ -163,6 +176,9 @@ var messages = map[int]string{
 	53003:   "A sign-in policy of your organization blocked this sign-in.",
 	54005:   "That sign-in code was already used. Sign in again.",
 	65001:   "An administrator has to approve this app for your organization first.",
+	500011:  "This connector's API isn't set up in your organization. Ask your administrator to add it.",
+	650052:  "This connector's API isn't set up in your organization. Ask your administrator to add it.",
+	650057:  "The app isn't allowed to use this connector yet. Ask your administrator to add its permission and approve it.",
 	70008:   "The sign-in has expired. Sign in again.",
 	70043:   "Your Microsoft sign-in has expired. Sign in again.",
 	700016:  "Microsoft can't find the app in your organization. Check KWA_ENTRA_CLIENT_ID and KWA_ENTRA_TENANT_ID.",

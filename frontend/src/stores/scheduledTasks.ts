@@ -6,6 +6,7 @@ import { ref, computed } from 'vue'
 import * as api from '../api'
 import type { ScheduledTask, TaskRun, ScheduledTaskInput } from '../api'
 import { loadExpandedIds, saveExpandedIds } from '../utils/sectionState'
+import { track } from '../analytics'
 
 // Scheduled tasks store: the user's unattended prompt schedules, their
 // run history, and CRUD. Mirrors the projects store shape.
@@ -75,6 +76,7 @@ export const useScheduledTasksStore = defineStore('scheduledTasks', () => {
   async function createTask(input: ScheduledTaskInput): Promise<ScheduledTask> {
     const task = await api.createScheduledTask(input)
     upsert(task)
+    track('scheduled_task_created', {})
     return task
   }
 

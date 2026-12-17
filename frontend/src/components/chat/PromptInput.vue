@@ -14,8 +14,9 @@ import { exportSession as apiExportSession, updateSessionConfig, optimizeChatPro
 import { useMe } from '../../composables/useMe'
 import { useDictation, dictationSupported, dictationMessages } from '../../composables/useDictation'
 import { SLASH_COMMANDS } from '../../utils/constants'
-import { resolvePreset, shortModelName } from '../../utils/models'
+import { resolvePreset, shortModelName, withoutVersionTag } from '../../utils/models'
 import { vTip } from '../../directives/tip'
+import { modelValue, providerValue, track } from '../../analytics'
 import SlashCommands from './SlashCommands.vue'
 
 const chatStore = useChatStore()
@@ -201,6 +202,7 @@ const dict = useDictation({
     const t = dictTarget
     dictTarget = null
     if (!t) return
+    if (text) dictatedChats.add(t.sid)
     const { value, caret } = dictatedDraft(t, text)
     sessionsStore.setDraft(t.sid, value)
     if (!text || t.sid !== sessionsStore.currentSessionId) return
@@ -338,11 +340,13 @@ const currentModel = computed(() => {
 // otherwise — so on a non-Claude provider the chips still name a model
 // that exists instead of both collapsing to nothing.
 const defaultModel = computed(() =>
-  resolvePreset('default', sessionsStore.models, providers.presets),
+  resolvePreset('default', sessionsStore.models, providers.presets, providers.serverDefault),
 )
 const thinkingModel = computed(() =>
   resolvePreset('thinking', sessionsStore.models, providers.presets),
 )
+// The model line under Default and Thinking in the selector.
+const presetModelText = (model: string) => (model ? withoutVersionTag(model) : 'Not available yet')
 const isDefaultPreset = computed(
   () => !currentModel.value || currentModel.value === defaultModel.value,
 )
@@ -560,6 +564,12 @@ watch(() => sessionsStore.currentSessionId, () => {
 watch(prompt, () => {
   nextTick(autoResize)
 })
+// A message Today started, in this chat's draft.
+watch(() => [ui.sendOnOpen, sessionsStore.currentSessionId] as const, ([sid, cur]) => {
+  if (!sid || sid !== cur) return
+  ui.sendOnOpen = null
+  void nextTick(send)
+}, { immediate: true })
 
 // Size the textarea to any restored draft on mount (e.g. after a reload) so a
 // long saved message shows at full height without needing a keystroke.
@@ -714,6 +724,26 @@ function getPromptText(): string {
   return finalPrompt
 }
 
+// Chats whose draft holds dictated words, for usage analytics.
+const dictatedChats = new Set<string>()
+
+// Usage analytics: what kind of message went out, never what it says.
+function trackSent() {
+  const sid = sessionsStore.currentSessionId || ''
+  const model = currentModel.value || defaultModel.value || ''
+  const agent = currentAgent.value ? sessionsStore.agents.find(a => a.id === currentAgent.value) : undefined
+  track('chat_message_sent', {
+    provider: providerValue(model, providers.providers),
+    model: modelValue(model, providers.providers),
+    agent_kind: !currentAgent.value ? 'built_in' : agent?.source === 'assigned' ? 'central' : 'own',
+    attachments: uploads.attachedFiles.length,
+    connectors_on: connectorsOn.value,
+    in_project: !!sessionsStore.currentSession?.project_id,
+    temporary_chat: looksTemporary.value,
+    dictated: dictatedChats.delete(sid),
+  })
+}
+
 async function send() {
   const text = prompt.value.trim()
 
@@ -744,6 +774,7 @@ async function send() {
   const skill = takeArmedSkill()
   const sid = sessionsStore.currentSessionId
   if (sid) sessionsStore.clearDraft(sid)
+  trackSent()
   clearOptimizeState()
   dict.clearProblem()
   uploads.clear()
@@ -760,6 +791,7 @@ function queueCurrentMessage() {
   chatStore.queueMessage(finalPrompt, undefined, takeArmedSkill())
   const sid = sessionsStore.currentSessionId
   if (sid) sessionsStore.clearDraft(sid)
+  trackSent()
   clearOptimizeState()
   dict.clearProblem()
   uploads.clear()
@@ -1042,6 +1074,7 @@ function onPaste(e: ClipboardEvent) {
               <span class="ag-text">
                 <span class="ag-name">Default</span>
                 <span class="ag-desc">Fast, cost-efficient all-rounder. Recommended for everyday work.</span>
+                <span class="ag-model">{{ presetModelText(defaultModel) }}</span>
               </span>
               <span v-if="!currentAgent && isDefaultPreset && !isThinkingPreset" class="ag-check" aria-hidden="true">✓</span>
             </button>
@@ -1052,6 +1085,7 @@ function onPaste(e: ClipboardEvent) {
               <span class="ag-text">
                 <span class="ag-name">Thinking</span>
                 <span class="ag-desc">Higher-capability model for advanced, complex reasoning.</span>
+                <span class="ag-model">{{ presetModelText(thinkingModel) }}</span>
               </span>
               <span v-if="!currentAgent && isThinkingPreset" class="ag-check" aria-hidden="true">✓</span>
             </button>
@@ -1511,6 +1545,7 @@ button.tbp-seg:hover:not(:disabled) { color: var(--accent); }
 .ag-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .ag-name { font-size: 14px; font-weight: 600; color: var(--text); }
 .ag-desc { font-size: 12px; color: var(--text2); line-height: 1.4; }
+.ag-model { font-size: 11px; color: var(--text3); line-height: 1.4; overflow-wrap: anywhere; }
 .ag-check { color: var(--accent); font-weight: 700; margin-left: auto; align-self: center; }
 .ag-section {
   padding: 10px 10px 4px; font-size: 11px; font-weight: 600; color: var(--text2);

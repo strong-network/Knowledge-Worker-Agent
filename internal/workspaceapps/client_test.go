@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // The platform proxy sends the header as literal lower-case with underscores.
@@ -274,5 +275,36 @@ func TestDeleteAndMembers(t *testing.T) {
 	}
 	if len(m) != 2 || m[0].ID != 1001 || m[0].Email != "sarah@example.com" {
 		t.Errorf("members %+v", m)
+	}
+}
+
+// GetUnseenNotifications as grpc-gateway writes it: enum names (or numbers,
+// with UseEnumNumbers), uint64 as strings, RFC 3339 timestamps.
+func TestUnseenNotificationsParsesTheGatewayShape(t *testing.T) {
+	fakeSidecar(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/internal/v1/notifications" {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("workspacetoken") != "tok-1" {
+			t.Errorf("workspacetoken header = %q", r.Header.Get("workspacetoken"))
+		}
+		io.WriteString(w, `{"list":[`+
+			`{"notificationId":"11","notificationType":"NEW_IMAGE_VERSION_AVAILABLE","timestamp":"2026-12-14T09:30:00Z","userId":"5","workspaceId":"400000000000007","workspaceName":"chat","projectId":"300000000000005","projectName":"Example","resourceId":"3","resourceName":"2.4.2-abc1234","seen":false,"customMessage":""},`+
+			`{"notificationId":"12","notificationType":34,"timestamp":null,"workspaceId":"400000000000007","projectId":"300000000000005"}]}`)
+	})
+	list, err := UnseenNotifications(t.Context(), "tok-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("got %d notifications", len(list))
+	}
+	n := list[0]
+	if n.ID != 11 || n.Type != "NEW_IMAGE_VERSION_AVAILABLE" || n.WorkspaceID != 400000000000007 ||
+		n.ProjectID != 300000000000005 || n.Resource != "2.4.2-abc1234" || !n.Time.Equal(time.Date(2026, 12, 14, 9, 30, 0, 0, time.UTC)) {
+		t.Errorf("parsed %+v", n)
+	}
+	if list[1].Type != "WORKSPACE_UPDATE_AVAILABLE" || !list[1].Time.IsZero() {
+		t.Errorf("numeric enum parsed %+v", list[1])
 	}
 }

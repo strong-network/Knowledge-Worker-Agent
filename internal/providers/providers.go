@@ -51,6 +51,11 @@ const (
 	// AuthManaged means the platform provisions the key out of band. The row is
 	// read-only: there is nothing for the user to do but wait.
 	AuthManaged AuthType = "managed"
+	// AuthOIDC means the user signs in with OpenID Connect, which Knowledge
+	// Worker Agent runs itself; a proxy adds the token to each request.
+	AuthOIDC AuthType = "oidc"
+	// AuthUnsupported is an artifact's auth type this version doesn't know.
+	AuthUnsupported AuthType = "unsupported"
 )
 
 // Unauthenticated reason codes. These exist so the UI can tell the user
@@ -64,6 +69,13 @@ const (
 	// ReasonSecretNotProvisioned — a managed provider whose secretRef does not
 	// resolve. The administrator has not finished setting it up.
 	ReasonSecretNotProvisioned = "secret-not-provisioned"
+	// ReasonSignInExpired — an oidc provider whose sign-in can't be renewed.
+	ReasonSignInExpired = "sign-in-expired"
+	// ReasonConfigInvalid — an oidc provider whose artifact can't be signed in
+	// with, such as one with an http issuer.
+	ReasonConfigInvalid = "config-invalid"
+	// ReasonUnsupportedAuth — an artifact's auth type this version doesn't know.
+	ReasonUnsupportedAuth = "unsupported-auth"
 )
 
 // Provider is one entry in the registry, as served to the browser.
@@ -74,6 +86,11 @@ type Provider struct {
 	Authenticated bool     `json:"authenticated"`
 	// Reason is set only when Authenticated is false.
 	Reason string `json:"reason,omitempty"`
+	// AuthNote says in words why the provider can't be used yet, when the
+	// reason alone doesn't: a sign-in that expired, an artifact that can't work.
+	AuthNote string `json:"authNote,omitempty"`
+	// SignIn is an oidc provider's sign-in, when there is one.
+	SignIn *SignInState `json:"signIn,omitempty"`
 	// Builtin distinguishes the code-registered providers from config-declared
 	// ones, so the UI can keep the existing bespoke login flows for the former.
 	Builtin bool `json:"builtin"`
@@ -228,7 +245,7 @@ type Builtin struct {
 	// the provider keeps it out of the shared discovery loop, which otherwise
 	// needs an `if provider == …` per provider — the exact hard-coding this
 	// package exists to remove. An artifact's `whitelist`/`blacklist` still
-	// applies: opencode filters the catalogue that discovery starts from.
+	// applies (ModelFilter).
 	DiscoverModels func() ([]string, error)
 }
 

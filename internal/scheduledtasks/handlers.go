@@ -42,6 +42,7 @@ func (h *Handlers) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/scheduled-tasks/{id}/run", h.runNow)
 	mux.HandleFunc("POST /api/scheduled-tasks/{id}/pending", h.resolvePending)
 	mux.HandleFunc("GET /api/scheduled-tasks/{id}/runs", h.listRuns)
+	mux.HandleFunc("GET /api/scheduled-tasks/runs", h.listRunsBetween)
 	mux.HandleFunc("POST /api/scheduled-tasks/runs/{runId}/opened", h.markOpened)
 }
 
@@ -270,6 +271,23 @@ func (h *Handlers) resolvePending(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) listRuns(w http.ResponseWriter, r *http.Request) {
 	runs := db.ListTaskRuns(r.PathValue("id"))
 	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+}
+
+// maxRunsWindow bounds the window listRunsBetween takes: a day, and some for a
+// day that clocks change on.
+const maxRunsWindow = 26 * time.Hour
+
+// listRunsBetween serves GET /api/scheduled-tasks/runs?from=&to=: every task's
+// runs that started, or stood in for an occurrence, in the window. The browser
+// sends its own day, since its time zone can differ from the workspace's.
+func (h *Handlers) listRunsBetween(w http.ResponseWriter, r *http.Request) {
+	from, err1 := time.Parse(time.RFC3339, r.URL.Query().Get("from"))
+	to, err2 := time.Parse(time.RFC3339, r.URL.Query().Get("to"))
+	if err1 != nil || err2 != nil || !to.After(from) || to.Sub(from) > maxRunsWindow {
+		writeError(w, http.StatusBadRequest, "Give from and to as RFC 3339 times, at most a day apart.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": db.ListTaskRunsBetween(from, to)})
 }
 
 func (h *Handlers) markOpened(w http.ResponseWriter, r *http.Request) {

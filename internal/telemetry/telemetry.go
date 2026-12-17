@@ -251,9 +251,15 @@ func (e *Exporter) common(sessionID string) []Attr {
 }
 
 var userIDOnce = sync.OnceValue(func() string {
-	sum := sha256.Sum256([]byte(os.Getenv("STRONG_NETWORK_WORKSPACE_ID")))
-	return hex.EncodeToString(sum[:])
+	return WorkspaceHash(os.Getenv("STRONG_NETWORK_WORKSPACE_ID"))
 })
+
+// WorkspaceHash is how usage reporting names a workspace: the SHA-256 of its
+// ID, in hex. Usage analytics uses it too, so the two can be joined.
+func WorkspaceHash(workspaceID string) string {
+	sum := sha256.Sum256([]byte(workspaceID))
+	return hex.EncodeToString(sum[:])
+}
 
 func userID() string { return userIDOnce() }
 

@@ -33,6 +33,7 @@ func frames() map[string]map[string]any {
 		"mcp_auth_required": {"type": "mcp_auth_required", "server": "atlassian-" + secret},
 		"error":             {"type": "error", "message": "open /home/developer/" + secret + ": denied"},
 		"usage":             {"type": "usage", "cost": 1.23, "tokens_in": 9000, "note": secret},
+		"background_wait":   {"type": "background_wait", "jobs": []any{map[string]any{"id": "sh_1", "kind": "shell", "title": "cat " + secret}}},
 	}
 }
 
@@ -71,6 +72,9 @@ func TestFrameDecisions(t *testing.T) {
 	}
 	if _, keep := Frame(f["usage"]); keep {
 		t.Error("usage reached guests")
+	}
+	if _, keep := Frame(f["background_wait"]); keep {
+		t.Error("background_wait reached guests")
 	}
 	if _, keep := Frame(map[string]any{"type": "brand_new_frame", "x": secret}); keep {
 		t.Error("an undecided frame type reached guests")

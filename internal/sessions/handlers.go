@@ -300,8 +300,16 @@ func HandleExportSession(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(md))
 }
 
+// ForgetMemory forgets the notes memory learned in a chat; set by the server.
+var ForgetMemory = func(sessionID string) {}
+
 func HandleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("session_id")
+	// ?memory=forget: the notes memory learned in the chat go with it. Notes the
+	// user asked for or wrote stay.
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("memory")), "forget") {
+		ForgetMemory(sid)
+	}
 	notesDeleted, err := deleteChat(sid, strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("notes")), "delete"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -414,6 +422,9 @@ func HandlePinSession(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.Pinned = !cfg.Pinned
 	db.UpdateSessionConfig(sid, cfg)
+	if cfg.Pinned {
+		db.ClearChatFolder(sid)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pinned": cfg.Pinned})
 }
 
@@ -430,6 +441,10 @@ func HandleFavoriteSession(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg.Favorite = !cfg.Favorite
 	db.UpdateSessionConfig(sid, cfg)
+	// A chat is in one folder: starring takes it out of the user's own.
+	if cfg.Favorite {
+		db.ClearChatFolder(sid)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "favorite": cfg.Favorite})
 }
 

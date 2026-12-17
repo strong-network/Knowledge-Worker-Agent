@@ -90,6 +90,16 @@ func Interrupt(ctx context.Context, sessionID string) error {
 	return do(ctx, http.MethodPost, base, password, "/api/session/"+url.PathEscape(sessionID)+"/interrupt", nil, nil)
 }
 
+// CancelJob cancels a background job (a shell command or a subagent) that a
+// turn waits for. The model is woken with the job's end and finishes the turn.
+func CancelJob(ctx context.Context, jobID string) error {
+	base, password, ok := Running()
+	if !ok || jobID == "" {
+		return nil
+	}
+	return do(ctx, http.MethodPost, base, password, "/api/experimental/job/"+url.PathEscape(jobID)+"/cancel", nil, nil)
+}
+
 // apiError is a request the server refused.
 type apiError struct {
 	method, path, status, body string

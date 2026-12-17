@@ -55,6 +55,21 @@
   --scrollbar-thumb-h: #687186;
   --scrollbar-track:   rgba(255,255,255,.04);
   --search-hit-bg:     rgba(247,148,29,.4);
+  /* Chat list and tabs: folder colors (never orange or blue, the markers'
+     colors), the star, and the tab strip under the window buttons. */
+  --folder-teal:    #2bb5aa;
+  --folder-purple:  #a68cf0;
+  --folder-magenta: #e07aac;
+  --folder-brown:   #c8935e;
+  --folder-slate:   #93a1bb;
+  --folder-grey:    #a3a3aa;
+  --star:           #f5b82e;
+  --tabstrip-bg:    #181b25;
+  --tabstrip-border:#2c3140;
+  --row-selected:   #434c66;
+  /* What needs the user now: text, and a badge's fill and its text. */
+  --attention:      #f9a23c;
+  --attention-text: #1f232f;
 }
 [data-theme="light"] {
   --bg:          #f5f5f5;
@@ -84,6 +99,18 @@
   --scrollbar-thumb-h: #747d8c;
   --scrollbar-track:   rgba(0,0,0,.04);
   --search-hit-bg:     rgba(255,196,0,.45);
+  --folder-teal:    #0e7c74;
+  --folder-purple:  #6e4bc4;
+  --folder-magenta: #b5477d;
+  --folder-brown:   #8a5a2b;
+  --folder-slate:   #4f5d75;
+  --folder-grey:    #8a8a90;
+  --star:           #e8a317;
+  --tabstrip-bg:    #e9e9ed;
+  --tabstrip-border:#d9d9de;
+  --row-selected:   #d2d4da;
+  --attention:      #b54708;
+  --attention-text: #ffffff;
 }
 
 /* The words a search found, in the chat it opened (utils/searchHighlight.ts). */
@@ -327,15 +354,38 @@ pre:has(> .pre-header) > code.hljs {
    someone may select or scroll, stays out of it. */
 @media (display-mode: window-controls-overlay) {
   #sidebar-header, #sidebar-rail, #chat-header, .right-widgets .fp-header,
-  .pv-head, .sv-header, .av-header, .migration-banner, .disk-banner, .dw-bar {
+  .pv-head, .sv-header, .av-header, .migration-banner, .disk-banner, .dw-bar, .tab-strip {
     -webkit-app-region: drag;
     app-region: drag;
   }
   :is(#sidebar-header, #sidebar-rail, #chat-header, .right-widgets .fp-header,
-      .pv-head, .sv-header, .av-header, .migration-banner, .disk-banner, .dw-bar)
+      .pv-head, .sv-header, .av-header, .migration-banner, .disk-banner, .dw-bar, .tab-strip)
     :is(button, a, input, select, textarea, label, summary, pre, [tabindex], [contenteditable],
         [role="button"], [role="status"], [role="dialog"], [role="menu"], [role="listbox"]) {
     -webkit-app-region: no-drag;
     app-region: no-drag;
   }
 }
+
+/* Where the tab strip shows, it's the top row right of the sidebar: what's
+   under it doesn't make room for the window buttons, and isn't a title bar. */
+@media (min-width: 769px) {
+  #main > :not(.tab-strip) {
+    --titlebar-right: 0px;
+    --titlebar-height: 0px;
+  }
+  /* Except the Files panel opened over everything, tab strip included. */
+  #main .right-widgets.mobile-open {
+    --titlebar-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+    --titlebar-height: env(titlebar-area-height, 0px);
+  }
+}
+@media (display-mode: window-controls-overlay) and (min-width: 769px) {
+  #main :is(#chat-header, .right-widgets:not(.mobile-open) .fp-header, .pv-head, .sv-header, .av-header, .migration-banner, .disk-banner) {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+}
+
+/* The chat list's star, wherever it's drawn (menus are drawn at the top of the page). */
+.kwa-star { color: var(--star); }

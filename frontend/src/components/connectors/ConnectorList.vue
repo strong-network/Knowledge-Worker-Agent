@@ -4,9 +4,10 @@
 <script setup lang="ts">
 // The list pane: search box, status group headings, rows.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useConnectorsStore } from '../../stores/connectors'
+import { useConnectorsStore, isGroupEntry } from '../../stores/connectors'
 import { GROUP_LABELS } from '../../utils/connectorStatus'
 import ConnectorRow from './ConnectorRow.vue'
+import ConnectorGroupRow from './ConnectorGroupRow.vue'
 import type { McpServer } from '../../api'
 
 const store = useConnectorsStore()
@@ -15,6 +16,7 @@ const emit = defineEmits<{
   (e: 'edit', server: McpServer): void
   (e: 'signin', server: McpServer): void
   (e: 'key', server: McpServer): void
+  (e: 'access', server: McpServer): void
 }>()
 
 const emptyReason = computed(() => {
@@ -65,15 +67,23 @@ onBeforeUnmount(() => window.clearTimeout(countTimer))
 
       <section v-for="g in store.groups" :key="g.key" class="conn-group">
         <h3 class="conn-group-head">{{ GROUP_LABELS[g.key] }}</h3>
-        <ConnectorRow
-          v-for="d in g.items"
-          :key="d.server.name"
-          :entry="d"
-          @setup="emit('setup', $event)"
-          @edit="emit('edit', $event)"
-          @signin="emit('signin', $event)"
-          @key="emit('key', $event)"
-        />
+        <template v-for="d in g.items" :key="isGroupEntry(d) ? `group:${d.id}` : d.server.name">
+          <ConnectorGroupRow
+            v-if="isGroupEntry(d)"
+            :entry="d"
+            @signin="emit('signin', $event)"
+            @access="emit('access', $event)"
+          />
+          <ConnectorRow
+            v-else
+            :entry="d"
+            @setup="emit('setup', $event)"
+            @edit="emit('edit', $event)"
+            @signin="emit('signin', $event)"
+            @key="emit('key', $event)"
+            @access="emit('access', $event)"
+          />
+        </template>
       </section>
     </div>
 

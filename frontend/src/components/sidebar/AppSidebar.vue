@@ -12,11 +12,16 @@ import ProjectsSection from './ProjectsSection.vue'
 import ScheduledTasksSection from './ScheduledTasksSection.vue'
 import ArtifactsSection from './ArtifactsSection.vue'
 import SettingsMenu from './SettingsMenu.vue'
+import Icon from '../Icon.vue'
+import { useTabsStore } from '../../stores/tabs'
+import { useTodayStore } from '../../stores/today'
 
 const sessionsStore = useSessionsStore()
 const ui = useUiStore()
 const projectsStore = useProjectsStore()
 const scheduledTasks = useScheduledTasksStore()
+const tabs = useTabsStore()
+const today = useTodayStore()
 
 const settingsOpen = ref(false)
 
@@ -37,9 +42,6 @@ async function openNewChat() {
   // reuse path below can leave the current session unchanged, which the
   // navigation watcher would not see.
   endPeek()
-  // Always land on the chat surface, even if a Project view is currently open
-  // (App.vue renders ProjectView while ui.activeView === 'project').
-  ui.showChat()
   // New chat lands directly on the prompt-first surface — no config
   // modal. The backend auto-creates a per-chat workspace folder. Reuse the
   // current session if it's already an empty "New chat" so repeated clicks
@@ -49,6 +51,15 @@ async function openNewChat() {
     cur &&
     (cur.name === 'New chat' || cur.name === 'New Chat' || !cur.name) &&
     sessionsStore.currentMessages.length === 0
+  // From Today, a new chat gets a tab of its own: the active one isn't on
+  // screen, so it shouldn't give way.
+  if (!curEmpty && ui.activeView === 'today') {
+    if (await tabs.newTab()) focusComposer()
+    return
+  }
+  // Always land on the chat surface, even if a Project view is currently open
+  // (App.vue renders ProjectView while ui.activeView === 'project').
+  ui.showChat()
   if (curEmpty) {
     focusComposer()
     return
@@ -61,6 +72,12 @@ async function openNewChat() {
     return
   }
   focusComposer()
+}
+
+function openToday() {
+  closeSidebarOnMobile()
+  endPeek()
+  ui.openToday()
 }
 
 function openSearch() {
@@ -234,6 +251,19 @@ function startResize(e: PointerEvent) {
             </svg>
           </button>
         </div>
+
+        <!-- Today's tab, where there are no tabs. -->
+        <button
+          id="today-btn"
+          class="nav-item"
+          :class="{ active: ui.activeView === 'today' }"
+          :aria-current="ui.activeView === 'today' ? 'page' : undefined"
+          @click="openToday"
+        >
+          <Icon name="sun" :size="15" class="today-sun" />
+          Today
+          <span v-if="today.count" class="today-badge" :aria-label="`${today.count} need you now`">{{ today.count }}</span>
+        </button>
 
         <button id="new-chat-btn" @click="openNewChat">
           <svg viewBox="0 0 16 16" fill="currentColor" width="14" height="14">
@@ -429,6 +459,16 @@ function startResize(e: PointerEvent) {
 .nav-item:hover { background: var(--hover); color: var(--text); }
 .nav-item.active { background: var(--hover); color: var(--text); }
 .nav-item svg { flex-shrink: 0; color: var(--accent); }
+#today-btn { display: none; }
+#today-btn .today-sun { color: var(--attention); }
+.today-badge {
+  margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--attention); color: var(--attention-text); font-size: 11px; font-weight: 600;
+}
+@media (max-width: 768px) {
+  #today-btn { display: flex; }
+}
 
 #sidebar-footer {
   padding: 10px 12px;

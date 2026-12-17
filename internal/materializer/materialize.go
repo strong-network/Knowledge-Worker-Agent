@@ -140,6 +140,11 @@ func Materialize(configDir, repoDir string, res *Resolved, userGlobalDir string)
 			}
 			switch kind {
 			case KindProvider:
+				if ids := schemaConflicts(merged, frag); len(ids) > 0 {
+					warnings = append(warnings, fmt.Sprintf("%s ignored: it declares %s in both the \"provider\" and the \"providers\" schema, "+
+						"with this or another artifact; opencode would use only the \"providers\" block", art.ID, strings.Join(ids, ", ")))
+					continue
+				}
 				providerMeta = append(providerMeta, takeProviderMeta(frag)...)
 			case KindMCP:
 				meta, warn := takeMCPMeta(art.ID, frag)

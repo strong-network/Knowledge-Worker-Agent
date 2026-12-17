@@ -14,6 +14,7 @@ import {
 import { audienceLabel, findingText, STATUS_LABEL } from '../../utils/artifacts'
 import { PASTE_LINK_HINT } from '../../utils/shareLinks'
 import MemberPicker from './MemberPicker.vue'
+import { sharedFileType, track } from '../../analytics'
 
 // Sharing one file from a chat, in steps: check that it's self-contained (and
 // have it fixed if it isn't), choose who can open it, then its link and
@@ -104,6 +105,7 @@ async function share() {
   try {
     adopt(await shareArtifact(target.sessionId, target.path, audience(), allowDownload.value))
     step.value = 'shared'
+    track('file_shared', { file_type: sharedFileType(target.path) })
     announce('Shared. Copy the link to send it.')
   } catch (e) {
     if (e instanceof NotSelfContainedError) {

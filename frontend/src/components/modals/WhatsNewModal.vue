@@ -5,7 +5,6 @@
 import { computed } from 'vue'
 import { useUiStore } from '../../stores/ui'
 import { useOnboardingStore, WHATS_NEW } from '../../stores/onboarding'
-import { displayName } from '../../utils/connectorStatus'
 import { CONNECTORS_COST, CONNECTORS_EXPLAINED } from '../../utils/connectorHelp'
 import OnboardingItems from './OnboardingItems.vue'
 import InfoIcon from '../InfoIcon.vue'
@@ -24,14 +23,7 @@ const providerItems = computed(() =>
     done: p.authenticated,
   })),
 )
-const connectorItems = computed(() =>
-  onboarding.shownConnectors.map(d => ({
-    key: d.server.name,
-    name: displayName(d.server),
-    description: d.server.description,
-    done: onboarding.connectorSetUp(d),
-  })),
-)
+const connectorItems = computed(() => onboarding.shownConnectorItems)
 </script>
 
 <template>

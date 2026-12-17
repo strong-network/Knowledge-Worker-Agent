@@ -28,6 +28,16 @@ func TestProbeErrorFromExtractsProviderMessage(t *testing.T) {
 			want: "Provider request failed with HTTP 404: No matching route found.",
 		},
 		{
+			name: "a gateway policy says what to do",
+			out:  `{"type":"error","error":{"type":"provider.invalid-request","message":"Missing tier value","status":446}}`,
+			want: "A policy of your organization's AI gateway blocked the request; ask your administrator: Missing tier value",
+		},
+		{
+			name: "a usage limit says what to do",
+			out:  `{"type":"error","error":{"type":"provider.rate-limit","message":"Budget exceeded","status":429}}`,
+			want: "A usage limit was reached; try again later, or ask your administrator: Budget exceeded",
+		},
+		{
 			// The message is the actionable half; a bare name is better than nothing.
 			name: "name only",
 			out:  `{"type":"error","error":{"name":"ProviderAuthError","data":{}}}`,

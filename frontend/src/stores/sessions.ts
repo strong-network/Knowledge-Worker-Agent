@@ -7,6 +7,8 @@ import * as api from '../api'
 import type { Session, Message, SessionConfig, AgentInfo } from '../api'
 import { useChatStore } from './chat'
 import { useUiStore } from './ui'
+import { useTabsStore } from './tabs'
+import { useMemoryStore } from './memory'
 import { countWord } from '../utils/temporary'
 
 function ensureArray<T>(val: T[] | null | undefined): T[] {
@@ -52,51 +54,6 @@ export const useSessionsStore = defineStore('sessions', () => {
     const id = currentSession.value?.parent_id
     return id ? sessions.value.find(s => s.id === id) : undefined
   })
-
-  const sortedSessions = computed(() => {
-    // A side chat is listed under its parent, in whichever group that is.
-    // One level only: a side chat whose parent isn't listed, or is a side
-    // chat itself, is listed like any other chat.
-    const byId = new Map(sessions.value.map(s => [s.id, s]))
-    const listed = (s?: Session) => !!s && !s.task_id
-    const sides = new Map<string, Session[]>()
-    for (const s of sessions.value) {
-      const p = s.parent_id ? byId.get(s.parent_id) : undefined
-      if (listed(s) && listed(p) && !p!.parent_id) sides.set(p!.id, [...(sides.get(p!.id) ?? []), s])
-    }
-    const nested = new Set([...sides.values()].flat().map(s => s.id))
-    const top = sessions.value.filter(s => !nested.has(s.id))
-    // Temporary chats aren't in the history: they have a group of their own.
-    const temporary = top.filter(s => s.temporary && !s.task_id)
-    const favorites = top.filter(s => !s.temporary && s.favorite)
-    const pinned = top.filter(s => !s.temporary && !s.favorite && s.pinned)
-    // Scheduled tasks: chats created by a scheduled task are surfaced under the sidebar's
-    // "Scheduled tasks" section, so keep them out of the Recent list here.
-    // Chat sharing: shared chats get their own section above Recent. A starred or
-    // pinned one stays where it is and carries the badge instead.
-    const shared = top.filter(
-      s => s.shared && !s.temporary && !s.favorite && !s.pinned && !s.task_id,
-    )
-    const unpinned = top.filter(
-      s => !s.temporary && !s.favorite && !s.pinned && !s.shared && !s.task_id,
-    )
-    const byDate = (a: Session, b: Session) =>
-      new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
-    const withSides = (group: Session[]) =>
-      group.sort(byDate).flatMap(p => [p, ...(sides.get(p.id) ?? []).sort(byDate)])
-    return {
-      favorites: withSides(favorites),
-      pinned: withSides(pinned),
-      shared: withSides(shared),
-      temporary: withSides(temporary),
-      unpinned: withSides(unpinned),
-      nested,
-    }
-  })
-
-  // Whether the user has any starred chats — drives the adaptive default of
-  // which history section is expanded.
-  const hasFavorites = computed(() => sessions.value.some(s => s.favorite))
 
   async function loadSessions() {
     try {
@@ -171,6 +128,7 @@ export const useSessionsStore = defineStore('sessions', () => {
         s.expires_at = st.temporary ? Date.now() + st.expires_in * 1000 : undefined
         s.favorite = st.favorite
         s.pinned = st.pinned
+        if (st.temporary) s.folder_id = ''
       }
       if (!quiet) {
         toast(on
@@ -268,6 +226,9 @@ export const useSessionsStore = defineStore('sessions', () => {
     if (prev && prev !== id) flushDraft(prev)
 
     currentSessionId.value = id
+    // A chat made since the list loaded, such as a scheduled task's run: the
+    // list fetched again gives its tab and header its name.
+    if (!sessions.value.some(s => s.id === id)) void loadSessions()
     if (!messages.value.has(id)) {
       await loadHistory(id)
     }
@@ -303,17 +264,29 @@ export const useSessionsStore = defineStore('sessions', () => {
     return session
   }
 
-  async function deleteSession(id: string, deleteNotes = false) {
+  // No chat is open: the last tab closed, and Today shows.
+  function leaveChat() {
+    if (currentSessionId.value) flushDraft(currentSessionId.value)
+    currentSessionId.value = null
+  }
+
+  async function deleteSession(id: string, deleteNotes = false, forgetMemory = false) {
     cancelPendingDraft(id)
-    await api.deleteSession(id, deleteNotes)
+    await api.deleteSession(id, deleteNotes, forgetMemory)
+    if (forgetMemory) void useMemoryStore().load()
+    // The tab to its right, else its left, takes over.
+    const next = useTabsStore().drop(id)
     sessions.value = sessions.value.filter(s => s.id !== id)
     messages.value.delete(id)
     drafts.value.delete(id)
     try { useChatStore().dropSession(id) } catch {}
     if (currentSessionId.value === id) {
-      currentSessionId.value = sessions.value[0]?.id || null
+      // Without a tab to take over, Today does.
+      currentSessionId.value = next || null
       if (currentSessionId.value) {
         await loadHistory(currentSessionId.value)
+      } else if (useUiStore().activeView === 'chat') {
+        useUiStore().openToday()
       }
     }
   }
@@ -333,7 +306,11 @@ export const useSessionsStore = defineStore('sessions', () => {
   async function favoriteSession(id: string, favorite: boolean) {
     await api.favoriteSession(id, favorite)
     const s = sessions.value.find(s => s.id === id)
-    if (s) s.favorite = favorite
+    if (s) {
+      s.favorite = favorite
+      // A chat is in one folder: Starred takes it out of the user's own.
+      if (favorite) s.folder_id = ''
+    }
   }
 
   function addMessage(sessionId: string, msg: Message) {
@@ -462,11 +439,10 @@ export const useSessionsStore = defineStore('sessions', () => {
   return {
     sessions, currentSessionId, messages, drafts, models, agents, loading,
     assignedAgents, personalAgents,
-    hasFavorites,
-    currentSession, currentMessages, currentDraft, sortedSessions,
+    currentSession, currentMessages, currentDraft,
     currentSessionDeprecated,
     currentProjectId, currentParent,
-    loadSessions, loadModels, loadAgents, agentName, switchSession, loadHistory,
+    loadSessions, loadModels, loadAgents, agentName, switchSession, leaveChat, loadHistory,
     createSession, deleteSession, renameSession, pinSession, favoriteSession,
     setTemporary, moveToNewChat, startSideChat,
     addMessage, updateLastAssistantMessage, setLastAssistantToolCalls,

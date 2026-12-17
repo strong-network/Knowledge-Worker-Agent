@@ -103,13 +103,14 @@ async function commitChatRename(projectId: string, id: string) {
 }
 async function removeChat(projectId: string, id: string, e: Event) {
   e.stopPropagation()
-  const { ok, deleteNotes } = confirmChatDelete(
+  const { ok, deleteNotes, forgetMemory } = await confirmChatDelete(
+    id,
     sessionsStore.sessions.find(s => s.id === id),
     'Delete this chat? The shared project workspace and its files are not affected — only the conversation is removed.',
   )
   if (!ok) return
   try {
-    await sessionsStore.deleteSession(id, deleteNotes)
+    await sessionsStore.deleteSession(id, deleteNotes, forgetMemory)
     await Promise.all([projectsStore.loadProjectChats(projectId), projectsStore.refreshProject(projectId)])
   } catch (e) { console.error(e) }
 }

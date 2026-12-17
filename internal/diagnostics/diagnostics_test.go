@@ -147,3 +147,16 @@ func TestPathSizeCountsTheSubfolderInOneWalk(t *testing.T) {
 		t.Fatal("an expired deadline should report a partial walk")
 	}
 }
+
+// Why the background reading failed can hold a credential from an error;
+// Diagnostics shows it redacted.
+func TestAssistantFailureIsRedacted(t *testing.T) {
+	orig := CollectAssistant
+	t.Cleanup(func() { CollectAssistant = orig })
+	CollectAssistant = func() Assistant {
+		return Assistant{ReadFailing: 1, ReadError: "call failed: Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456"}
+	}
+	if a := collectAssistant(); strings.Contains(a.ReadError, "abcdefghijklmnop") || a.ReadFailing != 1 {
+		t.Errorf("read error: %q", a.ReadError)
+	}
+}

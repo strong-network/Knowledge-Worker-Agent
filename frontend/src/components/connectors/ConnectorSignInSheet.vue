@@ -21,13 +21,21 @@ import {
   submitMcpAuthCallback, type McpAuthInfo, type McpServer,
 } from '../../api'
 import { displayName } from '../../utils/connectorStatus'
+import { useConnectorsStore } from '../../stores/connectors'
 import { useModalDialog } from '../../composables/useModalDialog'
+import { connectorValue, signInKind, track } from '../../analytics'
 
 const props = defineProps<{ server: McpServer }>()
 const emit = defineEmits<{ (e: 'close', signedIn: boolean): void }>()
 
+const store = useConnectorsStore()
 const name = computed(() => props.server.name)
-const title = computed(() => displayName(props.server))
+// A connector of a Microsoft group signs in for the whole group, by its name.
+const title = computed(() => {
+  const g = props.server.group
+  if (g && store.servers.filter(s => s.group?.id === g.id).length > 1) return g.label
+  return displayName(props.server)
+})
 
 const info = ref<McpAuthInfo | null>(null)
 const startError = ref('')
@@ -156,6 +164,9 @@ async function finish() {
     confirmed.value = null
   } finally {
     confirming.value = false
+  }
+  if (confirmed.value !== false) {
+    track('connector_signed_in', { connector: connectorValue(props.server), sign_in: signInKind(props.server.auth) })
   }
 }
 
