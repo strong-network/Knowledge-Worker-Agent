@@ -167,7 +167,7 @@ Rolldown 1.2.16, its module interop helpers
 Added by the release image (Dockerfile.release)
 ===============================================
 
-opencode v2.5.1, embedded in the server binary as a fallback copy
+opencode v2.6.7, embedded in the server binary as a fallback copy
   Licence: MIT
   Copyright (c) 2025 opencode
 
