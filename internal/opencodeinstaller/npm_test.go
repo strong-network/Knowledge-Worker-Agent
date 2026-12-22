@@ -56,7 +56,7 @@ func serveNpm(t *testing.T, body []byte, pin []byte, paths *[]string) *httptest.
 }
 
 func TestInstall_ComesFromNpm(t *testing.T) {
-	tgz := npmTarGz(t, "#!/bin/sh\necho 'opencode v2.5.1'\n")
+	tgz := npmTarGz(t, "#!/bin/sh\necho 'opencode v2.6.7'\n")
 	var paths []string
 	srv := serveNpm(t, tgz, tgz, &paths)
 	dir := t.TempDir()
@@ -65,11 +65,11 @@ func TestInstall_ComesFromNpm(t *testing.T) {
 		t.Fatalf("Install: %v", err)
 	}
 	target, _ := detectTarget()
-	want := "/@opencode/cli-" + target + "/-/cli-" + target + "-2.5.1.tgz"
+	want := "/@opencode/cli-" + target + "/-/cli-" + target + "-2.6.7.tgz"
 	if len(paths) != 1 || paths[0] != want {
 		t.Fatalf("requested %v, want [%s]", paths, want)
 	}
-	if body, _ := os.ReadFile(bin); !strings.Contains(string(body), "v2.5.1") {
+	if body, _ := os.ReadFile(bin); !strings.Contains(string(body), "v2.6.7") {
 		t.Fatalf("installed %q", body)
 	}
 }
@@ -90,17 +90,17 @@ func TestInstall_RejectsAMismatchFromNpm(t *testing.T) {
 
 func TestEnsure_KeepsThePinnedVersionAndReplacesOthers(t *testing.T) {
 	var paths []string
-	tgz := npmTarGz(t, "#!/bin/sh\necho 'opencode v2.5.1'\n")
+	tgz := npmTarGz(t, "#!/bin/sh\necho 'opencode v2.6.7'\n")
 	serveNpm(t, tgz, tgz, &paths)
 
-	current := fakeOpencode(t, "opencode v2.5.1")
+	current := fakeOpencode(t, "opencode v2.6.7")
 	res, err := Ensure(&bytes.Buffer{}, EnsureOptions{CurrentBin: current, InstallDir: t.TempDir()})
 	if err != nil || res.Installed || len(paths) != 0 || res.ToVersion != PinnedVersion {
 		t.Fatalf("pinned 2.x: %+v, %v, requests %v", res, err, paths)
 	}
 
-	res, err = Ensure(&bytes.Buffer{}, EnsureOptions{CurrentBin: fakeOpencode(t, "opencode v2.2.5"), InstallDir: t.TempDir()})
-	if err != nil || !res.Installed || res.FromVersion != "v2.2.5" || res.ToVersion != PinnedVersion {
+	res, err = Ensure(&bytes.Buffer{}, EnsureOptions{CurrentBin: fakeOpencode(t, "opencode v2.5.1"), InstallDir: t.TempDir()})
+	if err != nil || !res.Installed || res.FromVersion != "v2.5.1" || res.ToVersion != PinnedVersion {
 		t.Fatalf("an earlier 2.x: %+v, %v", res, err)
 	}
 
