@@ -247,7 +247,8 @@ export interface BackendStatus {
 export class BackendUnavailableError extends Error {
   readonly backendUnavailable = true
 
-  constructor(message: string) {
+  // status is what the server reported, when it answered but isn't ready.
+  constructor(message: string, readonly status = '') {
     super(message)
     this.name = 'BackendUnavailableError'
   }
@@ -265,8 +266,8 @@ export function notifyBackendUnavailable(message: string) {
   }))
 }
 
-function backendUnavailable(message: string): BackendUnavailableError {
-  const err = new BackendUnavailableError(message)
+function backendUnavailable(message: string, status = ''): BackendUnavailableError {
+  const err = new BackendUnavailableError(message, status)
   notifyBackendUnavailable(message)
   return err
 }
@@ -342,7 +343,7 @@ export async function checkBackendReady(): Promise<BackendStatus> {
     window.location.reload()
   }
   if (status.status !== 'ready' || !status.opencode_ready) {
-    throw backendUnavailable(`Backend is ${status.status || 'not ready'}`)
+    throw backendUnavailable(`Backend is ${status.status || 'not ready'}`, status.status)
   }
   return status
 }

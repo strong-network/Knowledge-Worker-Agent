@@ -16,7 +16,10 @@ import { useStatusStore } from './stores/status'
 import { useTodayStore } from './stores/today'
 import { useRemindersStore } from './stores/reminders'
 import { useMemoryStore } from './stores/memory'
-import { BACKEND_UNAVAILABLE_EVENT, checkBackendReady, fetchActiveStreams, fetchApiAuthSession } from './api'
+import {
+  BACKEND_UNAVAILABLE_EVENT, BackendUnavailableError, checkBackendReady, fetchActiveStreams, fetchApiAuthSession,
+  type ApiAuthSession,
+} from './api'
 import MigrationBanner from './components/MigrationBanner.vue'
 import DiskSpaceBanner from './components/DiskSpaceBanner.vue'
 import WorkspaceUpdateBanner from './components/WorkspaceUpdateBanner.vue'
@@ -32,6 +35,7 @@ import TabStrip from './components/TabStrip.vue'
 import TodayPage from './components/today/TodayPage.vue'
 import ModalHost from './components/modals/ModalHost.vue'
 import ToastNotification from './components/ToastNotification.vue'
+import LoadingPage from './components/LoadingPage.vue'
 import BackendDownPage from './components/BackendDownPage.vue'
 import ApiAuthPage from './components/ApiAuthPage.vue'
 import BackendDisconnectedPopup from './components/BackendDisconnectedPopup.vue'
@@ -50,10 +54,19 @@ let dragDepth = 0
 let backendHealthHandle: number | undefined
 const backendDown = ref(false)
 const backendDownError = ref('')
+const backendStarting = ref(false)
+const loading = ref(true)
 const apiAuthNeeded = ref(false)
 const backendDisconnected = ref(false)
 const backendDisconnectedError = ref('')
 const appBootstrapped = ref(false)
+
+const RETRY_MS = 1000
+// How long the server may go unanswered, at first load, before the page says so.
+const UNREACHABLE_GRACE_MS = 15000
+let confirmingDisconnect = false
+
+const sleep = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms))
 
 function hasFiles(e: DragEvent): boolean {
   const types = e.dataTransfer?.types
@@ -119,6 +132,7 @@ function showBackendDown(err?: unknown) {
   } else if (typeof err === 'string' && err) {
     backendDownError.value = err
   }
+  backendStarting.value = false
   backendDown.value = true
   providers.stop()
   stopBackendHealthMonitor()
@@ -135,48 +149,70 @@ function showBackendDisconnected(err?: unknown) {
   stopBackendHealthMonitor()
 }
 
-function handleBackendUnavailable(err?: unknown) {
-  if (appBootstrapped.value) {
-    showBackendDisconnected(err)
-  } else {
-    showBackendDown(err)
+// One failed request can be a passing network or proxy error, so the server is
+// asked once more before the app says it's disconnected.
+async function confirmDisconnected() {
+  if (confirmingDisconnect || backendDisconnected.value) return
+  confirmingDisconnect = true
+  try {
+    await sleep(2000)
+    if (!(await checkBackend())) showBackendDisconnected(backendDownError.value)
+  } finally {
+    confirmingDisconnect = false
   }
 }
 
-function onBackendUnavailable(event: Event) {
-  const detail = (event as CustomEvent<{ message?: string }>).detail
-  handleBackendUnavailable(detail?.message || 'Backend is not reachable')
+// While the app loads, bootstrapApp decides what a failure means: a background
+// request that fails then, such as the provider list, is tried again later.
+function onBackendUnavailable() {
+  if (appBootstrapped.value) void confirmDisconnected()
+}
+
+// Waits until the server is ready and answers whether it needs a sign-in.
+// A server that is still starting is waited for; one that doesn't answer, or
+// can't start, is given a short while. Returns null when it gave up.
+async function waitForBackend(): Promise<ApiAuthSession | null> {
+  let failingSince = 0
+  for (;;) {
+    try {
+      await checkBackendReady()
+      const auth = await fetchApiAuthSession()
+      backendStarting.value = false
+      return auth
+    } catch (err) {
+      if (err instanceof BackendUnavailableError && err.status === 'starting') {
+        failingSince = 0
+      } else {
+        failingSince ||= Date.now()
+        if (Date.now() - failingSince >= UNREACHABLE_GRACE_MS) {
+          showBackendDown(err)
+          return null
+        }
+      }
+      backendStarting.value = true
+    }
+    await sleep(RETRY_MS)
+  }
 }
 
 function startBackendHealthMonitor() {
   if (backendHealthHandle) return
   backendHealthHandle = window.setInterval(async () => {
-    if (!(await checkBackend())) {
-      handleBackendUnavailable(backendDownError.value || 'Backend is not reachable')
-    }
+    if (!confirmingDisconnect) await checkBackend()
   }, 5000)
 }
 
 async function onApiAuthenticated() {
   apiAuthNeeded.value = false
-  await bootstrapApp()
+  await loadApp()
 }
 
 async function bootstrapApp() {
   ui.initTheme()
-  if (!(await checkBackend())) {
-    showBackendDown(backendDownError.value || 'Backend is not reachable')
-    return
-  }
-
-  try {
-    const auth = await fetchApiAuthSession()
-    if (auth.required && !auth.authenticated) {
-      apiAuthNeeded.value = true
-      return
-    }
-  } catch (err) {
-    showBackendDown(err)
+  const auth = await waitForBackend()
+  if (!auth) return
+  if (auth.required && !auth.authenticated) {
+    apiAuthNeeded.value = true
     return
   }
 
@@ -198,15 +234,22 @@ async function bootstrapApp() {
   // Today; a reload shows what it showed, and with no chat tab left, the most
   // recent chat opens, or a new one.
   const { chat: restored, today } = useTabsStore().start()
-  if (restored) {
-    await sessionsStore.switchSession(restored)
-  } else if (today) {
-    // Today needs no open chat.
-  } else if (sessionsStore.sessions.length > 0 && !sessionsStore.currentSessionId) {
-    await sessionsStore.switchSession(sessionsStore.sessions[0].id)
-  } else if (sessionsStore.sessions.length === 0) {
-    await sessionsStore.createSession({ name: 'New Chat' })
+  try {
+    if (restored) {
+      await sessionsStore.switchSession(restored)
+    } else if (today) {
+      // Today needs no open chat.
+    } else if (sessionsStore.sessions.length > 0 && !sessionsStore.currentSessionId) {
+      await sessionsStore.switchSession(sessionsStore.sessions[0].id)
+    } else if (sessionsStore.sessions.length === 0) {
+      await sessionsStore.createSession({ name: 'New Chat' })
+    }
+  } catch (err) {
+    // One chat that doesn't open is no reason to hold back the whole app.
+    console.error('[App] Failed to open a chat:', err)
+    ;(window as any).showToast?.('Couldn\'t open the chat. Select it again or start a new one.')
   }
+  loading.value = false
   // Markers for every chat's state, on the tabs and in the chat list, and
   // what Today shows.
   useStatusStore().start()
@@ -245,14 +288,24 @@ async function bootstrapApp() {
   void startAnalytics(() => ui.activeModal || ui.activeView)
 }
 
-onMounted(async () => {
-  window.addEventListener(BACKEND_UNAVAILABLE_EVENT, onBackendUnavailable)
+async function loadApp() {
+  loading.value = true
   try {
     await bootstrapApp()
   } catch (err) {
-    console.error('[App] Backend initialization failed:', err)
-    handleBackendUnavailable(err)
+    console.error('[App] Initialization failed:', err)
+    // Only a server that really doesn't answer is reported as down: that page
+    // reloads once the server is ready, which would repeat any other error.
+    if (!(await checkBackend())) showBackendDown(backendDownError.value)
+    else (window as any).showToast?.('Something didn\'t load. Reload the page to try again.')
+  } finally {
+    loading.value = false
   }
+}
+
+onMounted(() => {
+  window.addEventListener(BACKEND_UNAVAILABLE_EVENT, onBackendUnavailable)
+  void loadApp()
 })
 
 onBeforeUnmount(() => {
@@ -266,9 +319,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <Transition name="loading">
+    <LoadingPage v-if="loading" :starting="backendStarting" />
+  </Transition>
   <BackendDownPage v-if="backendDown" :initial-error="backendDownError" />
   <ApiAuthPage v-else-if="apiAuthNeeded" @authenticated="onApiAuthenticated" />
-  <template v-else>
+  <template v-else-if="!backendStarting">
     <AppSidebar />
     <div id="sidebar-overlay" :class="{ show: ui.sidebarOpen }" @click="ui.closeSidebar()" />
     <main id="main">
@@ -297,6 +353,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.loading-leave-active { transition: opacity .25s ease; pointer-events: none; }
+.loading-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .loading-leave-active { transition: none; }
+}
+
 #main {
   flex: 1;
   display: flex;

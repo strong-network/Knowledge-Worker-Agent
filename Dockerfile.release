@@ -153,7 +153,7 @@ ENV COPILOT_DB_PATH=/home/developer/copilot-web.db
 
 EXPOSE 8765
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+HEALTHCHECK --interval=30s --timeout=15s --start-period=10s \
     CMD ["/usr/bin/knowledge-worker-agent", "health"]
 
 ENTRYPOINT ["/usr/bin/knowledge-worker-agent"]
