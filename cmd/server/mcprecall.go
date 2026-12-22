@@ -44,7 +44,13 @@ func runMCPRecall(args []string) int {
 	// stdout is the JSON-RPC transport: nothing else may ever be written to it,
 	// or the framing breaks. Diagnostics go to stderr, which opencode captures
 	// separately.
-	if err := mcprecall.New(base, os.Stdin, os.Stdout).Run(context.Background()); err != nil {
+	srv := mcprecall.New(base, os.Stdin, os.Stdout)
+	if tok := apiToken(); tok != "" {
+		srv.Token = tok
+	} else if tok := readAPITokenFile(); tok != "" {
+		srv.Token = tok
+	}
+	if err := srv.Run(context.Background()); err != nil {
 		fmt.Fprintf(os.Stderr, "mcp-recall: %v\n", err)
 		return 1
 	}

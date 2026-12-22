@@ -16,7 +16,7 @@ import { useStatusStore } from './stores/status'
 import { useTodayStore } from './stores/today'
 import { useRemindersStore } from './stores/reminders'
 import { useMemoryStore } from './stores/memory'
-import { BACKEND_UNAVAILABLE_EVENT, checkBackendReady, fetchActiveStreams } from './api'
+import { BACKEND_UNAVAILABLE_EVENT, checkBackendReady, fetchActiveStreams, fetchApiAuthSession } from './api'
 import MigrationBanner from './components/MigrationBanner.vue'
 import DiskSpaceBanner from './components/DiskSpaceBanner.vue'
 import WorkspaceUpdateBanner from './components/WorkspaceUpdateBanner.vue'
@@ -33,6 +33,7 @@ import TodayPage from './components/today/TodayPage.vue'
 import ModalHost from './components/modals/ModalHost.vue'
 import ToastNotification from './components/ToastNotification.vue'
 import BackendDownPage from './components/BackendDownPage.vue'
+import ApiAuthPage from './components/ApiAuthPage.vue'
 import BackendDisconnectedPopup from './components/BackendDisconnectedPopup.vue'
 
 const ui = useUiStore()
@@ -49,6 +50,7 @@ let dragDepth = 0
 let backendHealthHandle: number | undefined
 const backendDown = ref(false)
 const backendDownError = ref('')
+const apiAuthNeeded = ref(false)
 const backendDisconnected = ref(false)
 const backendDisconnectedError = ref('')
 const appBootstrapped = ref(false)
@@ -155,10 +157,26 @@ function startBackendHealthMonitor() {
   }, 5000)
 }
 
+async function onApiAuthenticated() {
+  apiAuthNeeded.value = false
+  await bootstrapApp()
+}
+
 async function bootstrapApp() {
   ui.initTheme()
   if (!(await checkBackend())) {
     showBackendDown(backendDownError.value || 'Backend is not reachable')
+    return
+  }
+
+  try {
+    const auth = await fetchApiAuthSession()
+    if (auth.required && !auth.authenticated) {
+      apiAuthNeeded.value = true
+      return
+    }
+  } catch (err) {
+    showBackendDown(err)
     return
   }
 
@@ -249,6 +267,7 @@ onBeforeUnmount(() => {
 
 <template>
   <BackendDownPage v-if="backendDown" :initial-error="backendDownError" />
+  <ApiAuthPage v-else-if="apiAuthNeeded" @authenticated="onApiAuthenticated" />
   <template v-else>
     <AppSidebar />
     <div id="sidebar-overlay" :class="{ show: ui.sidebarOpen }" @click="ui.closeSidebar()" />

@@ -122,8 +122,9 @@ func getStatus() string {
 
 func main() {
 	// Subcommand dispatch: `knowledge-worker-agent health` performs an HTTP probe
-	// against /healthz and exits. Useful for Docker HEALTHCHECK / k8s probes
-	// without depending on wget or curl in the runtime image.
+	// against /api/status and exits 0 only once the backend is ready. Useful for
+	// custom access item probes / Docker HEALTHCHECK without depending on wget
+	// or curl in the runtime image.
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "health", "healthcheck":
@@ -138,7 +139,7 @@ func main() {
 		case "-h", "--help", "help":
 			fmt.Println("Usage: knowledge-worker-agent [serve|health|version|mcp-recall]")
 			fmt.Println("  serve       (default) start the HTTP server")
-			fmt.Println("  health      hit /healthz on the configured host/port and exit 0/1")
+			fmt.Println("  health      hit /api/status on the configured host/port and exit 0 only when ready")
 			fmt.Println("  version     print the build commit and exit")
 			fmt.Println("  mcp-recall  serve the cross-session retrieval MCP server on stdio")
 			return
@@ -245,12 +246,17 @@ func main() {
 	stopVoice := voice.Start()
 	defer stopVoice()
 
+	token := apiToken()
+	syncAPITokenFile(token)
+	defer syncAPITokenFile("")
+
 	mux := http.NewServeMux()
+	registerAPIAuthRoutes(mux, token)
 	registerRoutes(mux)
 
 	server := &http.Server{
 		Addr:         addr,
-		Handler:      refuseCrossOrigin(mux),
+		Handler:      refuseUntrustedHost(allowedHosts(), refuseCrossOrigin(requireAPIToken(token, mux))),
 		ReadTimeout:  0,
 		WriteTimeout: 0,
 	}
