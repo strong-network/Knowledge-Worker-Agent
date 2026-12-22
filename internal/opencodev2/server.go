@@ -374,7 +374,7 @@ func childEnv(env []string) []string {
 	claudeSet := false
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "OPENCODE_PASSWORD=") || strings.HasPrefix(kv, "OPENCODE_SERVER_PASSWORD=") ||
-			strings.HasPrefix(kv, "PWD=") {
+			strings.HasPrefix(kv, "KWA_API_TOKEN=") || strings.HasPrefix(kv, "PWD=") {
 			continue
 		}
 		if strings.HasPrefix(kv, claudePromptOff+"=") || strings.HasPrefix(kv, "OPENCODE_DISABLE_CLAUDE_CODE=") {

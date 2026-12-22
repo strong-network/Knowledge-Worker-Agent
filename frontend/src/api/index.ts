@@ -304,6 +304,37 @@ export async function fetchBackendStatus(): Promise<BackendStatus> {
   return status
 }
 
+export interface ApiAuthSession {
+  required: boolean
+  authenticated: boolean
+}
+
+export async function fetchApiAuthSession(): Promise<ApiAuthSession> {
+  const res = await fetch(`${BASE}/api/auth/session?t=${Date.now()}`, { cache: 'no-store' })
+  if (!res.ok) {
+    throw backendUnavailable(`Auth session check returned ${res.status}`)
+  }
+  return readJSONResponse<ApiAuthSession>(res, 'Auth session check')
+}
+
+export async function loginApiSession(token: string): Promise<void> {
+  const res = await fetch(`${BASE}/api/auth/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  })
+  if (!res.ok) {
+    let msg = `Sign-in failed (${res.status})`
+    try {
+      const data = await res.json()
+      if (data && typeof data.error === 'string' && data.error) msg = data.error
+    } catch {
+      /* ignore non-JSON error body */
+    }
+    throw new Error(msg)
+  }
+}
+
 export async function checkBackendReady(): Promise<BackendStatus> {
   const status = await fetchBackendStatus()
   if (status.status === 'blocked') {

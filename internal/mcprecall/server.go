@@ -77,6 +77,8 @@ type Server struct {
 	// Dir is the folder opencode runs this server in, one per folder: it names
 	// the chat a reminder is added from.
 	Dir string
+	// Token, when set, is sent as Authorization: Bearer <Token> to BaseURL.
+	Token string
 }
 
 // New builds a Server with sane transport defaults.
@@ -240,6 +242,9 @@ func (s *Server) send(ctx context.Context, rt route) ([]byte, int, error) {
 	}
 	if rt.body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if s.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+s.Token)
 	}
 	resp, err := s.Client.Do(req)
 	if err != nil {

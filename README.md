@@ -64,8 +64,9 @@ fill it in:
 | **Health Probe** | `/usr/bin/knowledge-worker-agent health` |
 | **Health Timeout** | `15 seconds` |
 
-The health probe calls the server's `/healthz` on the configured port and exits 0 when it
-answers. It retries for up to 10 seconds while the server starts, so keep the timeout above that.
+The health probe calls the server's `/api/status` on the configured port and exits 0 only once the
+backend and opencode are ready, so the app doesn't open on the "Backend is restarting" screen. It
+retries for up to 10 seconds per run while the server starts, so keep the timeout above that.
 
 Images built before the binary was renamed have it at `/usr/bin/chat`, which current images keep
 as a link. For the full steps, see
@@ -82,11 +83,11 @@ docker pull ghcr.io/strong-network/knowledge-worker-agent:latest
 docker pull strongnetwork/knowledge-worker-agent:latest
 
 # A specific version
-docker pull ghcr.io/strong-network/knowledge-worker-agent:2.4.1
-docker pull strongnetwork/knowledge-worker-agent:2.4.1
+docker pull ghcr.io/strong-network/knowledge-worker-agent:2.4.2
+docker pull strongnetwork/knowledge-worker-agent:2.4.2
 ```
 
-The latest version is **2.4.1**. Every published image is tagged with its version, taken from the
+The latest version is **2.4.2**. Every published image is tagged with its version, taken from the
 [`VERSION`](VERSION) file, and `latest` moves to the most recently published one. Pin the version
 tag for anything repeatable, and the digest where you need the exact image. Images are
 `linux/amd64`.
@@ -159,7 +160,7 @@ cd frontend && npm install && npm run dev
 The binary serves the web UI when run with no arguments. It also has two subcommands, both meant to be invoked by something else rather than by hand:
 
 ```bash
-chat health        # Probe /healthz and exit non-zero if unhealthy (used by Docker HEALTHCHECK)
+chat health        # Probe /api/status and exit non-zero until ready (used by Docker HEALTHCHECK)
 chat mcp-recall    # Serve the recall MCP server on stdio (spawned by opencode; see Recall above)
 ```
 

@@ -604,7 +604,7 @@ names too.
   "starting up".
 - **The release image** (`Dockerfile.release`) is based on `strongnetwork/cloud_editor_generic:2.3.12`
   and installs the binary as `/usr/bin/knowledge-worker-agent`, with `/usr/bin/chat`, its old name,
-  as a link; `HEALTHCHECK` calls `/usr/bin/knowledge-worker-agent health` (which probes `/healthz`).
+  as a link; `HEALTHCHECK` calls `/usr/bin/knowledge-worker-agent health` (which probes `/api/status`).
 
 ---
 

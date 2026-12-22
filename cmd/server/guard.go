@@ -8,8 +8,89 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"strings"
 	"syscall"
+
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/config"
+	"github.com/strong-network/Knowledge-Worker-Agent/internal/env"
 )
+
+// allowedHosts returns the hostnames and wildcard patterns accepted in the HTTP
+// Host header: loopback addresses, the workspace platform's configured domains,
+// any explicit non-wildcard KWA_HOST, and KWA_ALLOWED_HOSTS.
+func allowedHosts() []string {
+	hosts := []string{"localhost", "127.0.0.1", "::1"}
+	addDomain := func(raw string) {
+		d := strings.ToLower(strings.TrimSpace(raw))
+		d = strings.TrimPrefix(d, "https://")
+		d = strings.TrimPrefix(d, "http://")
+		if i := strings.IndexByte(d, '/'); i >= 0 {
+			d = d[:i]
+		}
+		if h, _, err := net.SplitHostPort(d); err == nil {
+			d = h
+		}
+		d = strings.Trim(d, "[]")
+		if d == "" {
+			return
+		}
+		hosts = append(hosts, d, "*."+d)
+	}
+	addDomain(os.Getenv("STRONG_NETWORK_WORKSPACE_APPS_DOMAIN"))
+	addDomain(os.Getenv("STRONG_NETWORK_DOMAIN"))
+
+	if h := strings.ToLower(strings.TrimSpace(config.Host)); h != "" && h != "localhost" && h != "0.0.0.0" && h != "::" {
+		hosts = append(hosts, strings.Trim(h, "[]"))
+	}
+	if extra := env.Get("KWA_ALLOWED_HOSTS"); extra != "" {
+		for _, part := range strings.Split(extra, ",") {
+			if p := strings.ToLower(strings.TrimSpace(part)); p != "" {
+				hosts = append(hosts, strings.Trim(p, "[]"))
+			}
+		}
+	}
+	return hosts
+}
+
+func hostAllowed(rawHost string, allowed []string) bool {
+	h := strings.TrimSpace(rawHost)
+	if h == "" {
+		return false
+	}
+	if split, _, err := net.SplitHostPort(h); err == nil {
+		h = split
+	}
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	if h == "" {
+		return false
+	}
+	for _, a := range allowed {
+		if a == "*" || h == a {
+			return true
+		}
+		if strings.HasPrefix(a, "*.") {
+			suffix := a[1:] // ".example.com"
+			if len(h) > len(suffix) && strings.HasSuffix(h, suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refuseUntrustedHost blocks DNS rebinding attacks where an attacker points an
+// arbitrary domain at 127.0.0.1 so Origin matches Host and bypasses CSRF checks.
+func refuseUntrustedHost(allowed []string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hostAllowed(r.Host, allowed) {
+			log.Printf("Refused request with untrusted Host %q (%s %s)", r.Host, r.Method, r.URL.Path)
+			http.Error(w, "Untrusted Host header", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 // refuseCrossOrigin refuses a request that can change something (any method
 // but GET, HEAD and OPTIONS) when a browser sends it from another origin. The
