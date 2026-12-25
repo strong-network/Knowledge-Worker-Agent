@@ -28,13 +28,13 @@
     "github-markdown-css": "^5.9.0",
     "highlight.js": "^11.9.0",
     "marked": "^18.0.14",
-    "mermaid": "^12.2.0",
+    "mermaid": "^13.0.0",
     "pinia": "^4.0.3",
     "vue": "^3.4.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.0.9",
-    "typescript": "~5.9.3",
+    "typescript": "~7.1.2",
     "vite": "^8.3.5",
     "vue-tsc": "^3.3.14"
   },
