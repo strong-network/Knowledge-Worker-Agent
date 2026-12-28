@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # modernc.org/sqlite needs the exact libc version its own go.mod names.
+      - dependency-name: modernc.org/libc
     groups:
       go-modules:
         patterns: ["*"]
