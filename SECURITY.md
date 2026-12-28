@@ -14,8 +14,8 @@ still welcome, and any fix is published in a new release.
 Knowledge Worker Agent is built for one user, in a Citrix SecurSpaces workspace that isolates it.
 It relies on the platform to decide who can reach it:
 
-- **The HTTP API has no authentication or authorization.** Anyone who can reach its port can act
-  as the owner. It listens on `127.0.0.1` and `::1` by default, where the workspace platform connects.
+- **The HTTP API has no authentication or authorization by default.** Anyone who can reach its port
+  can act as the owner. With `KWA_API_TOKEN` set, it needs that token, which gives full access. It listens on `127.0.0.1` and `::1` by default, where the workspace platform connects.
   A browser can't change anything from another origin: the server refuses such a request.
 - **The agent acts without asking by default.** opencode runs with
   `--dangerously-skip-permissions`, or `--auto` on opencode 2.x.

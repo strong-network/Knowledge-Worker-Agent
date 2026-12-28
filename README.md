@@ -83,11 +83,11 @@ docker pull ghcr.io/strong-network/knowledge-worker-agent:latest
 docker pull strongnetwork/knowledge-worker-agent:latest
 
 # A specific version
-docker pull ghcr.io/strong-network/knowledge-worker-agent:2.4.5
-docker pull strongnetwork/knowledge-worker-agent:2.4.5
+docker pull ghcr.io/strong-network/knowledge-worker-agent:2.4.6
+docker pull strongnetwork/knowledge-worker-agent:2.4.6
 ```
 
-The latest version is **2.4.5**. Every published image is tagged with its version, taken from the
+The latest version is **2.4.6**. Every published image is tagged with its version, taken from the
 [`VERSION`](VERSION) file, and `latest` moves to the most recently published one. Pin the version
 tag for anything repeatable, and the digest where you need the exact image. Images are
 `linux/amd64`.
@@ -118,8 +118,11 @@ make build
 Open <http://localhost:8765>. Settings are environment variables named `KWA_*`; their older
 names still work, with a warning in the log. opencode is the only chat backend.
 
-Running outside a SecurSpaces workspace is for development only. There is no authentication on
-the HTTP API, so the port must be reachable only by you. See [Security](#security).
+Running outside a SecurSpaces workspace is for development only. The HTTP API has no authentication
+unless you set `KWA_API_TOKEN`, so the port must be reachable only by you. See [Security](#security).
+
+To try the release image out in Docker in your own environment, with an access token and your own
+model endpoint, see [`examples/docker-tailscale`](examples/docker-tailscale).
 
 ## Build and test
 
@@ -233,8 +236,8 @@ frontend/                  Vue 3 + TypeScript + Pinia SPA
 Knowledge Worker Agent is built for one user in an isolated workspace. Read these before you run
 it anywhere else:
 
-- **No authentication or authorization on the HTTP API.** Anyone who can reach the port can use
-  it as the owner. The server listens on `127.0.0.1:8765` and `[::1]:8765` by default, and refuses a
+- **No authentication or authorization on the HTTP API by default.** Anyone who can reach the port
+  can use it as the owner. With `KWA_API_TOKEN` set, it needs that token, which gives full access. The server listens on `127.0.0.1:8765` and `[::1]:8765` by default, and refuses a
   request from a browser on another origin that would change something.
 - **The agent acts without asking by default** (`--auto`).
 - **The file manager opens only what's in the home folder,** apart from the hidden folders and
